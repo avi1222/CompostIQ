@@ -1,5 +1,11 @@
 import path from 'node:path';
 import { createDatabase } from './db/database.js';
+
+try {
+  process.loadEnvFile?.();
+} catch {
+  // .env file is optional
+}
 import { seedDatabase } from './db/seed.js';
 import { createApp } from './app.js';
 import { stepSimulationTick } from './domain/simulation.js';

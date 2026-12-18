@@ -4,6 +4,7 @@ import { Building2, ArrowRight, AlertTriangle } from 'lucide-react';
 import { apiFetch } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { EstimateBadge } from '../components/DataBadge';
+import { UserPasswordAdminCard } from '../components/UserPasswordAdminCard';
 
 interface SocietyOverview {
   id: string;
@@ -14,7 +15,6 @@ interface SocietyOverview {
   units: Array<{
     id: string;
     name: string;
-    deviceKey: string;
     doorOpen: boolean;
     dryBayWeightKg: number;
     metalCaughtCount: number;
@@ -119,6 +119,8 @@ export function PlatformAdminPage() {
           </div>
         ))}
       </div>
+
+      <UserPasswordAdminCard />
     </div>
   );
 }

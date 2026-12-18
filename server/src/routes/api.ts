@@ -1,8 +1,16 @@
 import express from 'express';
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
-import { createAuthMiddleware, signToken, toAuthUser } from '../auth/rbac.js';
-import { verifyPassword } from '../auth/password.js';
+import {
+  clearSessionCookie,
+  createAuthMiddleware,
+  createLoginRateLimiter,
+  setSessionCookie,
+  signToken,
+  toAuthUser,
+} from '../auth/rbac.js';
+import { hashPassword, verifyPassword } from '../auth/password.js';
+import { isDemoMode } from '../config.js';
 import { defaultAiEngine } from '../ai/engine.js';
 import { evaluateHarvestLock } from '../domain/harvestLock.js';
 import { evaluateActuatorCommand, type ActuatorType } from '../domain/interlocks.js';
@@ -111,9 +119,11 @@ export function buildUnitSnapshot(db: DatabaseSync, unitId: string) {
     Math.round((Date.now() - Date.parse(unit.last_heartbeat_at)) / 60000)
   );
 
+  const { device_key: _redactedKey, ...safeUnit } = unit;
+
   return {
     unit: {
-      ...unit,
+      ...safeUnit,
       doorOpen: unit.door_open === 1,
       simPaused: unit.sim_paused === 1,
       connectivityStatus: lastHeartbeatAgeMin > 15 ? 'STALE' : 'ONLINE',
@@ -135,31 +145,45 @@ export function buildUnitSnapshot(db: DatabaseSync, unitId: string) {
 export function createApiRouter(db: DatabaseSync): express.Router {
   const router = express.Router();
   const { authenticate, requireRole, assertSocietyScope } = createAuthMiddleware(db);
+  const loginRateLimiter = createLoginRateLimiter();
 
-  // Health
+  // Health & Public Config
   router.get('/health', (_req, res) => {
     res.json({ status: 'ok', service: 'CompostIQ Virtual Twin', timestamp: new Date().toISOString() });
   });
 
+  router.get('/config/public', (_req, res) => {
+    res.json({ demoMode: isDemoMode() });
+  });
+
   // ---------------- AUTH ----------------
-  router.post('/auth/login', (req, res) => {
-    const schema = z.object({ email: z.string().email(), password: z.string().min(1) });
+  router.post('/auth/login', loginRateLimiter, (req, res) => {
+    const schema = z.object({
+      email: z.string().trim().email(),
+      password: z.string().min(1).max(200),
+    });
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: 'Invalid credentials payload' });
       return;
     }
-    const row = db.prepare('SELECT * FROM users WHERE email = ?').get(parsed.data.email) as UserRow | undefined;
+    const email = parsed.data.email.toLowerCase();
+    const row = db.prepare('SELECT * FROM users WHERE LOWER(email) = ?').get(email) as UserRow | undefined;
     if (!row || !verifyPassword(parsed.data.password, row.password_hash)) {
       res.status(401).json({ error: 'Invalid email or password' });
       return;
     }
     const user = toAuthUser(row);
     const token = signToken(user);
+    setSessionCookie(res, req, token);
     res.json({ token, user });
   });
 
-  router.post('/auth/demo-login', (req, res) => {
+  router.post('/auth/demo-login', loginRateLimiter, (req, res) => {
+    if (!isDemoMode()) {
+      res.status(403).json({ error: 'Demo login is disabled when DEMO_MODE=false' });
+      return;
+    }
     const schema = z.object({
       role: z.enum(['society_admin', 'operator', 'resident', 'buyer', 'platform_admin']),
       societyId: z.string().optional(),
@@ -187,55 +211,138 @@ export function createApiRouter(db: DatabaseSync): express.Router {
     }
     const user = toAuthUser(row);
     const token = signToken(user);
+    setSessionCookie(res, req, token);
     res.json({ token, user });
+  });
+
+  router.post('/auth/logout', (req, res) => {
+    clearSessionCookie(res, req);
+    res.json({ ok: true });
   });
 
   router.get('/auth/me', authenticate, (req, res) => {
     res.json({ user: req.user });
   });
 
-  // ---------------- UNIT & LIVE TWIN ----------------
-  router.get('/units', authenticate, (req, res) => {
-    const role = req.user!.role;
-    if (role === 'buyer') {
-      res.status(403).json({ error: 'Buyers cannot access internal unit telemetry.' });
+  router.post('/auth/change-password', authenticate, (req, res) => {
+    const schema = z.object({
+      currentPassword: z.string().min(1).max(200),
+      newPassword: z.string().min(8, 'New password must be at least 8 characters').max(200),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid password payload' });
       return;
     }
-    const rows =
-      role === 'platform_admin'
-        ? db.prepare('SELECT u.*, s.name as society_name, s.city FROM units u JOIN societies s ON s.id = u.society_id').all()
-        : db
-            .prepare('SELECT u.*, s.name as society_name, s.city FROM units u JOIN societies s ON s.id = u.society_id WHERE u.society_id = ?')
-            .all(req.user!.societyId ?? '');
-    res.json({ units: rows });
+    const row = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user!.id) as UserRow | undefined;
+    if (!row || !verifyPassword(parsed.data.currentPassword, row.password_hash)) {
+      res.status(401).json({ error: 'Current password is incorrect' });
+      return;
+    }
+    const newHash = hashPassword(parsed.data.newPassword);
+    db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(newHash, row.id);
+    res.json({ ok: true, message: 'Password updated successfully.' });
   });
 
-  router.get('/units/:unitId/state', authenticate, (req, res) => {
-    if (req.user!.role === 'buyer') {
-      res.status(403).json({ error: 'Buyers cannot access society unit twin telemetry.' });
-      return;
+  router.get(
+    '/admin/users',
+    authenticate,
+    requireRole('society_admin', 'platform_admin'),
+    (req, res) => {
+      const sql = `
+        SELECT id, name, email, role, society_id, flat_number, wing, rfid_tag, location, created_at
+        FROM users
+      `;
+      const users =
+        req.user!.role === 'platform_admin'
+          ? db.prepare(`${sql} ORDER BY role, name`).all()
+          : db.prepare(`${sql} WHERE society_id = ? ORDER BY role, name`).all(req.user!.societyId ?? '');
+      res.json({ users });
     }
-    const unit = db.prepare('SELECT * FROM units WHERE id = ?').get(String(req.params.unitId)) as UnitRow | undefined;
-    if (!unit) {
-      res.status(404).json({ error: 'Unit not found' });
-      return;
+  );
+
+  router.post(
+    '/admin/users/:userId/reset-password',
+    authenticate,
+    requireRole('society_admin', 'platform_admin'),
+    (req, res) => {
+      const schema = z.object({
+        newPassword: z.string().min(8, 'Password must be at least 8 characters').max(200),
+      });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid password payload' });
+        return;
+      }
+      const target = db.prepare('SELECT * FROM users WHERE id = ?').get(String(req.params.userId)) as
+        | UserRow
+        | undefined;
+      if (!target) {
+        res.status(404).json({ error: 'User not found' });
+        return;
+      }
+      if (req.user!.role !== 'platform_admin') {
+        if (!target.society_id || target.society_id !== req.user!.societyId || target.role === 'platform_admin') {
+          res.status(403).json({
+            error: 'Society admins can only reset passwords for users within their own society.',
+          });
+          return;
+        }
+      }
+      const newHash = hashPassword(parsed.data.newPassword);
+      db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(newHash, target.id);
+      res.json({ ok: true, userId: target.id, email: target.email });
     }
-    if (!assertSocietyScope(req, res, unit.society_id)) return;
-    res.json(buildUnitSnapshot(db, unit.id));
-  });
+  );
+
+  // ---------------- UNIT & LIVE TWIN ----------------
+  router.get(
+    '/units',
+    authenticate,
+    requireRole('resident', 'operator', 'society_admin', 'platform_admin'),
+    (req, res) => {
+      const role = req.user!.role;
+      const cols = `u.id, u.society_id, u.name, u.door_open, u.water_tank_pct, u.neem_tank_pct,
+        u.dry_leaf_hopper_pct, u.dry_bay_weight_kg, u.metal_caught_count, u.metal_caught_kg,
+        u.carbon_filter_health_pct, u.last_heartbeat_at, u.sim_paused, u.sim_speed, u.sim_clock_iso,
+        s.name as society_name, s.city`;
+      const rows =
+        role === 'platform_admin'
+          ? db.prepare(`SELECT ${cols} FROM units u JOIN societies s ON s.id = u.society_id`).all()
+          : db
+              .prepare(`SELECT ${cols} FROM units u JOIN societies s ON s.id = u.society_id WHERE u.society_id = ?`)
+              .all(req.user!.societyId ?? '');
+      res.json({ units: rows });
+    }
+  );
+
+  router.get(
+    '/units/:unitId/state',
+    authenticate,
+    requireRole('resident', 'operator', 'society_admin', 'platform_admin'),
+    (req, res) => {
+      const unit = db.prepare('SELECT * FROM units WHERE id = ?').get(String(req.params.unitId)) as UnitRow | undefined;
+      if (!unit) {
+        res.status(404).json({ error: 'Unit not found' });
+        return;
+      }
+      if (!assertSocietyScope(req, res, unit.society_id)) return;
+      res.json(buildUnitSnapshot(db, unit.id));
+    }
+  );
 
   // SSE stream
-  router.get('/units/:unitId/stream', authenticate, (req, res) => {
-    if (req.user!.role === 'buyer') {
-      res.status(403).json({ error: 'Forbidden' });
-      return;
-    }
-    const unit = db.prepare('SELECT * FROM units WHERE id = ?').get(String(req.params.unitId)) as UnitRow | undefined;
-    if (!unit) {
-      res.status(404).json({ error: 'Unit not found' });
-      return;
-    }
-    if (!assertSocietyScope(req, res, unit.society_id)) return;
+  router.get(
+    '/units/:unitId/stream',
+    authenticate,
+    requireRole('resident', 'operator', 'society_admin', 'platform_admin'),
+    (req, res) => {
+      const unit = db.prepare('SELECT * FROM units WHERE id = ?').get(String(req.params.unitId)) as UnitRow | undefined;
+      if (!unit) {
+        res.status(404).json({ error: 'Unit not found' });
+        return;
+      }
+      if (!assertSocietyScope(req, res, unit.society_id)) return;
 
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache');
@@ -841,12 +948,12 @@ export function createApiRouter(db: DatabaseSync): express.Router {
     });
   });
 
-  router.get('/readings', authenticate, (req, res) => {
-    if (req.user!.role === 'buyer') {
-      res.status(403).json({ error: 'Forbidden' });
-      return;
-    }
-    const unitId = typeof req.query.unitId === 'string' ? req.query.unitId : undefined;
+  router.get(
+    '/readings',
+    authenticate,
+    requireRole('operator', 'society_admin', 'platform_admin'),
+    (req, res) => {
+      const unitId = typeof req.query.unitId === 'string' ? req.query.unitId : undefined;
     const slotNumber = typeof req.query.slotNumber === 'string' ? Number(req.query.slotNumber) : undefined;
     const batchId = typeof req.query.batchId === 'string' ? req.query.batchId : undefined;
 
@@ -876,11 +983,11 @@ export function createApiRouter(db: DatabaseSync): express.Router {
   });
 
   // ---------------- BATCHES & HARVEST LOCK ----------------
-  router.get('/batches', authenticate, (req, res) => {
-    if (req.user!.role === 'buyer') {
-      res.status(403).json({ error: 'Buyers can view marketplace listings and public batch QR passports.' });
-      return;
-    }
+  router.get(
+    '/batches',
+    authenticate,
+    requireRole('resident', 'operator', 'society_admin', 'platform_admin'),
+    (req, res) => {
     const societyFilter =
       req.user!.role === 'platform_admin'
         ? (typeof req.query.societyId === 'string' ? req.query.societyId : null)
@@ -922,11 +1029,11 @@ export function createApiRouter(db: DatabaseSync): express.Router {
     res.json({ batches: enriched });
   });
 
-  router.get('/batches/:batchId', authenticate, (req, res) => {
-    if (req.user!.role === 'buyer') {
-      res.status(403).json({ error: 'Use public QR batch passport endpoint /api/public/batches/:batchId' });
-      return;
-    }
+  router.get(
+    '/batches/:batchId',
+    authenticate,
+    requireRole('resident', 'operator', 'society_admin', 'platform_admin'),
+    (req, res) => {
     const batch = db.prepare('SELECT * FROM batches WHERE id = ?').get(String(req.params.batchId)) as BatchRow | undefined;
     if (!batch) {
       res.status(404).json({ error: 'Batch not found' });
@@ -1239,12 +1346,12 @@ export function createApiRouter(db: DatabaseSync): express.Router {
   );
 
   // ---------------- INVENTORY, REUSE & MARKETPLACE ----------------
-  router.get('/inventory', authenticate, (req, res) => {
-    if (req.user!.role === 'buyer' || req.user!.role === 'resident') {
-      res.status(403).json({ error: 'Only operators and administrators can manage society compost inventory.' });
-      return;
-    }
-    const societyFilter = req.user!.role === 'platform_admin' ? null : req.user!.societyId;
+  router.get(
+    '/inventory',
+    authenticate,
+    requireRole('operator', 'society_admin', 'platform_admin'),
+    (req, res) => {
+      const societyFilter = req.user!.role === 'platform_admin' ? null : req.user!.societyId;
     const lots = societyFilter
       ? db
           .prepare(
@@ -1307,7 +1414,11 @@ export function createApiRouter(db: DatabaseSync): express.Router {
     }
   );
 
-  router.get('/marketplace/listings', authenticate, (_req, res) => {
+  router.get(
+    '/marketplace/listings',
+    authenticate,
+    requireRole('buyer', 'operator', 'society_admin', 'platform_admin'),
+    (_req, res) => {
     const listings = db
       .prepare(`
         SELECT m.*, s.name as society_name, s.city as society_city,
@@ -1403,6 +1514,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
       const lot = db.prepare('SELECT * FROM inventory_lots WHERE id = ?').get(lotId) as
         | { id: string; society_id: string; batch_id: string; available_kg: number }
         | undefined;
+      if (lot && !assertSocietyScope(req, res, lot.society_id)) return;
       const batch = lot
         ? (db.prepare('SELECT * FROM batches WHERE id = ?').get(lot.batch_id) as BatchRow | undefined)
         : undefined;
@@ -1421,12 +1533,12 @@ export function createApiRouter(db: DatabaseSync): express.Router {
     }
   );
 
-  router.get('/orders', authenticate, (req, res) => {
-    const role = req.user!.role;
-    if (role === 'resident') {
-      res.status(403).json({ error: 'Residents cannot access marketplace orders.' });
-      return;
-    }
+  router.get(
+    '/orders',
+    authenticate,
+    requireRole('buyer', 'operator', 'society_admin', 'platform_admin'),
+    (req, res) => {
+      const role = req.user!.role;
     let orders;
     if (role === 'buyer') {
       orders = db.prepare('SELECT * FROM orders WHERE buyer_id = ? ORDER BY created_at DESC').all(req.user!.id);
@@ -1540,11 +1652,16 @@ export function createApiRouter(db: DatabaseSync): express.Router {
   );
 
   // ---------------- IMPACT & SETTINGS ----------------
-  router.get('/impact', authenticate, (req, res) => {
-    const societyId =
-      req.user!.role === 'platform_admin'
-        ? (typeof req.query.societyId === 'string' ? req.query.societyId : 'soc-shanti')
-        : req.user!.societyId ?? 'soc-shanti';
+  router.get(
+    '/impact',
+    authenticate,
+    requireRole('resident', 'operator', 'society_admin', 'platform_admin'),
+    (req, res) => {
+      const societyId =
+        req.user!.role === 'platform_admin'
+          ? (typeof req.query.societyId === 'string' ? req.query.societyId : 'soc-shanti')
+          : req.user!.societyId ?? 'soc-shanti';
+      if (!assertSocietyScope(req, res, societyId)) return;
 
     const settings = db.prepare('SELECT * FROM settings WHERE society_id = ?').get(societyId) as SettingsRow | undefined;
     if (!settings) {
@@ -1591,14 +1708,20 @@ export function createApiRouter(db: DatabaseSync): express.Router {
     });
   });
 
-  router.get('/settings', authenticate, (req, res) => {
-    const societyId =
-      req.user!.role === 'platform_admin' && typeof req.query.societyId === 'string'
-        ? req.query.societyId
-        : req.user!.societyId ?? 'soc-shanti';
-    const settings = db.prepare('SELECT * FROM settings WHERE society_id = ?').get(societyId);
-    res.json({ settings });
-  });
+  router.get(
+    '/settings',
+    authenticate,
+    requireRole('operator', 'society_admin', 'platform_admin'),
+    (req, res) => {
+      const societyId =
+        req.user!.role === 'platform_admin' && typeof req.query.societyId === 'string'
+          ? req.query.societyId
+          : req.user!.societyId ?? 'soc-shanti';
+      if (!assertSocietyScope(req, res, societyId)) return;
+      const settings = db.prepare('SELECT * FROM settings WHERE society_id = ?').get(societyId);
+      res.json({ settings });
+    }
+  );
 
   router.put(
     '/settings',
@@ -1685,6 +1808,10 @@ export function createApiRouter(db: DatabaseSync): express.Router {
       } else if (parsed.data.action === 'SET_SPEED' && parsed.data.speed) {
         db.prepare('UPDATE units SET sim_speed = ? WHERE id = ?').run(parsed.data.speed, unit.id);
       } else if (parsed.data.action === 'RESET') {
+        if (!isDemoMode()) {
+          res.status(403).json({ error: 'Demo reset is disabled when DEMO_MODE=false' });
+          return;
+        }
         seedDatabase(db, { force: true });
       }
 
@@ -1698,6 +1825,10 @@ export function createApiRouter(db: DatabaseSync): express.Router {
     authenticate,
     requireRole('operator', 'society_admin', 'platform_admin'),
     (req, res) => {
+      if (!isDemoMode()) {
+        res.status(403).json({ error: 'Fault injection is disabled when DEMO_MODE=false' });
+        return;
+      }
       const schema = z.object({
         unitId: z.string().min(1),
         slotNumber: z.number().int().min(1).max(7).default(3),
@@ -1747,7 +1878,6 @@ export function createApiRouter(db: DatabaseSync): express.Router {
           units: units.map((u) => ({
             id: u.id,
             name: u.name,
-            deviceKey: u.device_key,
             doorOpen: u.door_open === 1,
             dryBayWeightKg: u.dry_bay_weight_kg,
             metalCaughtCount: u.metal_caught_count,

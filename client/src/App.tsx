@@ -1,6 +1,8 @@
 import React from 'react';
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
-import { AuthProvider, useAuth } from './context/AuthContext';
+import { BrowserRouter, Link, Navigate, Route, Routes } from 'react-router-dom';
+import { ShieldAlert } from 'lucide-react';
+import { AuthProvider, getLandingRoute, useAuth } from './context/AuthContext';
+import type { UserRole } from './api/client';
 import { Layout } from './components/Layout';
 import { DashboardPage } from './pages/DashboardPage';
 import { IntakePage } from './pages/IntakePage';
@@ -11,6 +13,47 @@ import { ImpactPage } from './pages/ImpactPage';
 import { IotPage } from './pages/IotPage';
 import { PlatformAdminPage } from './pages/PlatformAdminPage';
 import { PublicBatchPage } from './pages/PublicBatchPage';
+import { LoginPage } from './pages/LoginPage';
+
+function ProtectedRoute({
+  allowedRoles,
+  children,
+}: {
+  allowedRoles?: UserRole[];
+  children: React.ReactNode;
+}) {
+  const { user } = useAuth();
+  if (!user) {
+    return <Navigate to="/login" replace />;
+  }
+  if (allowedRoles && !allowedRoles.includes(user.role)) {
+    return (
+      <Layout>
+        <div
+          data-testid="access-denied"
+          className="mx-auto max-w-lg surface-card p-6 text-center space-y-3 my-8"
+        >
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-[#A4543A] text-[#EFEBDD]">
+            <ShieldAlert className="h-6 w-6" />
+          </div>
+          <h1 className="font-display text-xl font-bold text-[#1F3D2F]">
+            403 · Access Restricted
+          </h1>
+          <p className="text-xs text-[#5A4632]">
+            Your role (<strong>{user.role}</strong>) does not have permission to view this section.
+          </p>
+          <Link
+            to={getLandingRoute(user.role)}
+            className="btn-forest inline-flex items-center px-4 py-2 text-xs"
+          >
+            Return to My Workspace
+          </Link>
+        </div>
+      </Layout>
+    );
+  }
+  return <Layout>{children}</Layout>;
+}
 
 function AppRoutes() {
   const { loading, user } = useAuth();
@@ -24,30 +67,79 @@ function AppRoutes() {
 
   return (
     <Routes>
-      {/* Public QR Batch Passport (unauthenticated) */}
+      {/* Public unauthenticated routes */}
+      <Route path="/login" element={<LoginPage />} />
       <Route path="/public/batch/:batchId" element={<PublicBatchPage />} />
 
-      {/* Authenticated Shell Routes */}
+      {/* Authenticated role-guarded routes */}
       <Route
-        path="/*"
+        path="/"
         element={
-          <Layout>
-            <Routes>
-              <Route
-                path="/"
-                element={user?.role === 'buyer' ? <Navigate to="/marketplace" replace /> : <DashboardPage />}
-              />
-              <Route path="/intake" element={<IntakePage />} />
-              <Route path="/batches" element={<BatchesPage />} />
-              <Route path="/batches/:batchId" element={<BatchDetailPage />} />
-              <Route path="/marketplace" element={<MarketplacePage />} />
-              <Route path="/impact" element={<ImpactPage />} />
-              <Route path="/iot" element={<IotPage />} />
-              <Route path="/admin" element={<PlatformAdminPage />} />
-              <Route path="*" element={<Navigate to="/" replace />} />
-            </Routes>
-          </Layout>
+          <ProtectedRoute allowedRoles={['society_admin', 'operator', 'resident', 'platform_admin']}>
+            <DashboardPage />
+          </ProtectedRoute>
         }
+      />
+      <Route
+        path="/intake"
+        element={
+          <ProtectedRoute allowedRoles={['society_admin', 'operator', 'resident', 'platform_admin']}>
+            <IntakePage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/batches"
+        element={
+          <ProtectedRoute allowedRoles={['society_admin', 'operator', 'resident', 'platform_admin']}>
+            <BatchesPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/batches/:batchId"
+        element={
+          <ProtectedRoute allowedRoles={['society_admin', 'operator', 'resident', 'platform_admin']}>
+            <BatchDetailPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/marketplace"
+        element={
+          <ProtectedRoute allowedRoles={['society_admin', 'operator', 'buyer', 'platform_admin']}>
+            <MarketplacePage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/impact"
+        element={
+          <ProtectedRoute allowedRoles={['society_admin', 'operator', 'resident', 'platform_admin']}>
+            <ImpactPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/iot"
+        element={
+          <ProtectedRoute allowedRoles={['society_admin', 'operator', 'platform_admin']}>
+            <IotPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/admin"
+        element={
+          <ProtectedRoute allowedRoles={['platform_admin']}>
+            <PlatformAdminPage />
+          </ProtectedRoute>
+        }
+      />
+
+      <Route
+        path="*"
+        element={<Navigate to={user ? getLandingRoute(user.role) : '/login'} replace />}
       />
     </Routes>
   );

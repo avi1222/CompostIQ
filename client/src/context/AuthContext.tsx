@@ -1,22 +1,38 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { apiFetch, getStoredToken, setStoredToken, type AuthUser, type UserRole } from '../api/client';
+import { apiFetch, type AuthUser, type UserRole } from '../api/client';
 
 interface AuthContextValue {
   user: AuthUser | null;
-  token: string | null;
   loading: boolean;
+  demoMode: boolean;
   activeUnitId: string;
   setActiveUnitId: (unitId: string) => void;
-  switchRole: (role: UserRole, societyId?: string) => Promise<void>;
-  loginWithCredentials: (email: string, password: string) => Promise<void>;
-  logout: () => void;
+  demoLogin: (role: UserRole, societyId?: string) => Promise<AuthUser>;
+  loginWithCredentials: (email: string, password: string) => Promise<AuthUser>;
+  logout: () => Promise<void>;
+  changePassword: (currentPassword: string, newPassword: string) => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
+export function getLandingRoute(role: UserRole): string {
+  switch (role) {
+    case 'resident':
+      return '/intake';
+    case 'buyer':
+      return '/marketplace';
+    case 'platform_admin':
+      return '/admin';
+    case 'operator':
+    case 'society_admin':
+    default:
+      return '/';
+  }
+}
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null);
-  const [token, setToken] = useState<string | null>(getStoredToken());
+  const [demoMode, setDemoMode] = useState<boolean>(false);
   const [loading, setLoading] = useState(true);
   const [activeUnitId, setActiveUnitId] = useState<string>('CIQ-UNIT-01');
 
@@ -29,63 +45,66 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  const switchRole = useCallback(
-    async (role: UserRole, societyId?: string) => {
-      const data = await apiFetch<{ token: string; user: AuthUser }>('/api/auth/demo-login', {
+  const demoLogin = useCallback(
+    async (role: UserRole, societyId?: string): Promise<AuthUser> => {
+      const data = await apiFetch<{ user: AuthUser }>('/api/auth/demo-login', {
         method: 'POST',
         body: JSON.stringify({ role, societyId }),
-        tokenOverride: null,
       });
-      setStoredToken(data.token);
-      setToken(data.token);
       setUser(data.user);
       syncDefaultUnit(data.user);
+      return data.user;
     },
     [syncDefaultUnit]
   );
 
   const loginWithCredentials = useCallback(
-    async (email: string, password: string) => {
-      const data = await apiFetch<{ token: string; user: AuthUser }>('/api/auth/login', {
+    async (email: string, password: string): Promise<AuthUser> => {
+      const data = await apiFetch<{ user: AuthUser }>('/api/auth/login', {
         method: 'POST',
         body: JSON.stringify({ email, password }),
-        tokenOverride: null,
       });
-      setStoredToken(data.token);
-      setToken(data.token);
       setUser(data.user);
       syncDefaultUnit(data.user);
+      return data.user;
     },
     [syncDefaultUnit]
   );
 
-  const logout = useCallback(() => {
-    setStoredToken(null);
-    setToken(null);
+  const logout = useCallback(async () => {
+    try {
+      await apiFetch('/api/auth/logout', { method: 'POST' });
+    } catch {
+      // ignore network failures during logout
+    }
     setUser(null);
+  }, []);
+
+  const changePassword = useCallback(async (currentPassword: string, newPassword: string) => {
+    await apiFetch('/api/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify({ currentPassword, newPassword }),
+    });
   }, []);
 
   useEffect(() => {
     let mounted = true;
     async function init() {
-      const existing = getStoredToken();
-      if (existing) {
-        try {
-          const me = await apiFetch<{ user: AuthUser }>('/api/auth/me', { tokenOverride: existing });
-          if (mounted) {
-            setUser(me.user);
-            setToken(existing);
-            syncDefaultUnit(me.user);
-            setLoading(false);
-            return;
-          }
-        } catch {
-          setStoredToken(null);
-        }
-      }
-      // Auto sign-in as Society Admin on initial load for seamless judge/demo experience
       try {
-        await switchRole('society_admin');
+        const cfg = await apiFetch<{ demoMode: boolean }>('/api/config/public');
+        if (mounted) setDemoMode(Boolean(cfg.demoMode));
+      } catch {
+        // default false
+      }
+
+      try {
+        const me = await apiFetch<{ user: AuthUser }>('/api/auth/me');
+        if (mounted) {
+          setUser(me.user);
+          syncDefaultUnit(me.user);
+        }
+      } catch {
+        if (mounted) setUser(null);
       } finally {
         if (mounted) setLoading(false);
       }
@@ -94,19 +113,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => {
       mounted = false;
     };
-  }, [switchRole, syncDefaultUnit]);
+  }, [syncDefaultUnit]);
 
   return (
     <AuthContext.Provider
       value={{
         user,
-        token,
         loading,
+        demoMode,
         activeUnitId,
         setActiveUnitId,
-        switchRole,
+        demoLogin,
         loginWithCredentials,
         logout,
+        changePassword,
       }}
     >
       {children}

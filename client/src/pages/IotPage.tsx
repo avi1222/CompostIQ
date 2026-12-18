@@ -8,7 +8,6 @@ interface UnitIotState {
   unit: {
     id: string;
     name: string;
-    device_key: string;
     connectivityStatus: string;
   };
   slots: Array<{
@@ -30,13 +29,12 @@ export function IotPage() {
   const [tempC, setTempC] = useState(58.4);
   const [moisturePct, setMoisturePct] = useState(52.0);
   const [weightKg, setWeightKg] = useState(5.9);
-  const [deviceKey, setDeviceKey] = useState('ciq-dev-shanti-01');
+  const [deviceKey, setDeviceKey] = useState('');
   const [responseLog, setResponseLog] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     const data = await apiFetch<UnitIotState>(`/api/units/${activeUnitId}/state`);
     setState(data);
-    setDeviceKey(data.unit.device_key);
   }, [activeUnitId]);
 
   useEffect(() => {
@@ -131,6 +129,7 @@ export function IotPage() {
                 <input
                   type="text"
                   value={deviceKey}
+                  placeholder="Paste device key"
                   onChange={(e) => setDeviceKey(e.target.value)}
                   className="mt-1 w-full rounded-lg border border-[#8FA68C] bg-[#EFEBDD] px-2.5 py-1.5 font-mono text-[#1F3D2F]"
                 />
@@ -196,7 +195,7 @@ export function IotPage() {
             <pre className="overflow-x-auto rounded-lg border border-[#8FA68C] bg-[#1F3D2F] p-3 text-[11px] text-[#EFEBDD]">
 {`curl -X POST http://localhost:3001/api/readings \\
   -H "Content-Type: application/json" \\
-  -H "X-Device-Key: ${deviceKey}" \\
+  -H "X-Device-Key: ${deviceKey || '<YOUR_DEVICE_KEY>'}" \\
   -d '{"slot_number":2,"temperature_c":58.4,"moisture_pct":52.0,"weight_kg":5.9}'`}
             </pre>
             <p className="text-[11px] text-[#5A4632]">

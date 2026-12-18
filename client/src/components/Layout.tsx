@@ -5,34 +5,35 @@ import {
   BarChart3,
   Building2,
   Cpu,
+  KeyRound,
   Layers,
-  LogIn,
+  LogOut,
   PackageCheck,
   QrCode,
   ShoppingBag,
   X,
 } from 'lucide-react';
-import { useAuth } from '../context/AuthContext';
+import { getLandingRoute, useAuth } from '../context/AuthContext';
 import type { UserRole } from '../api/client';
 
-const ROLE_META: Record<UserRole, { label: string; short: string; defaultRoute: string }> = {
-  society_admin: { label: 'Society Admin', short: 'Admin', defaultRoute: '/' },
-  operator: { label: 'Operator', short: 'Operator', defaultRoute: '/' },
-  resident: { label: 'Resident', short: 'Resident', defaultRoute: '/intake' },
-  buyer: { label: 'Buyer', short: 'Buyer', defaultRoute: '/marketplace' },
-  platform_admin: { label: 'Platform Admin', short: 'Platform', defaultRoute: '/admin' },
+const ROLE_META: Record<UserRole, { label: string; short: string }> = {
+  society_admin: { label: 'Society Admin', short: 'Admin' },
+  operator: { label: 'Operator', short: 'Operator' },
+  resident: { label: 'Resident', short: 'Resident' },
+  buyer: { label: 'Buyer', short: 'Buyer' },
+  platform_admin: { label: 'Platform Admin', short: 'Platform' },
 };
 
 export function Layout({ children }: { children: React.ReactNode }) {
-  const { user, switchRole, loginWithCredentials, activeUnitId } = useAuth();
+  const { user, logout, changePassword, activeUnitId } = useAuth();
   const location = useLocation();
   const navigate = useNavigate();
-  const [loginOpen, setLoginOpen] = useState(false);
-  const [email, setEmail] = useState('ramesh@shantiniketan.in');
-  const [password, setPassword] = useState('compostiq2026');
-  const [loginError, setLoginError] = useState('');
+  const [pwOpen, setPwOpen] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [pwMsg, setPwMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
-  const role = user?.role ?? 'society_admin';
+  const role = user?.role ?? 'resident';
 
   const navItems = [
     { to: '/', label: 'Live Twin', icon: Activity, roles: ['society_admin', 'operator', 'resident', 'platform_admin'] },
@@ -44,27 +45,21 @@ export function Layout({ children }: { children: React.ReactNode }) {
     { to: '/admin', label: 'Multi-Society', icon: Building2, roles: ['platform_admin'] },
   ].filter((item) => item.roles.includes(role));
 
-  async function handleRoleChange(nextRole: UserRole) {
-    await switchRole(nextRole);
-    const targetRoute = ROLE_META[nextRole].defaultRoute;
-    const allowedRoutes = navItems.map((n) => n.to);
-    if (nextRole === 'buyer') {
-      navigate('/marketplace');
-    } else if (nextRole === 'platform_admin') {
-      navigate('/admin');
-    } else if (!allowedRoutes.includes(location.pathname)) {
-      navigate(targetRoute);
-    }
+  async function handleLogout() {
+    await logout();
+    navigate('/login', { replace: true });
   }
 
-  async function handleCredentialSubmit(e: React.FormEvent) {
+  async function handlePasswordSubmit(e: React.FormEvent) {
     e.preventDefault();
-    setLoginError('');
+    setPwMsg(null);
     try {
-      await loginWithCredentials(email, password);
-      setLoginOpen(false);
+      await changePassword(currentPassword, newPassword);
+      setCurrentPassword('');
+      setNewPassword('');
+      setPwMsg({ ok: true, text: 'Password updated successfully.' });
     } catch (err) {
-      setLoginError(err instanceof Error ? err.message : 'Login failed');
+      setPwMsg({ ok: false, text: err instanceof Error ? err.message : 'Unable to change password' });
     }
   }
 
@@ -74,7 +69,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
       <header className="sticky top-0 z-30 border-b border-[#8FA68C] bg-[#EFEBDD]/95 backdrop-blur">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3">
           <div className="flex items-center gap-3">
-            <Link to={role === 'buyer' ? '/marketplace' : '/'} className="flex items-center gap-2.5">
+            <Link to={getLandingRoute(role)} className="flex items-center gap-2.5">
               <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#1F3D2F] text-[#EFEBDD]">
                 <PackageCheck className="h-5 w-5" />
               </div>
@@ -114,33 +109,36 @@ export function Layout({ children }: { children: React.ReactNode }) {
             })}
           </nav>
 
-          {/* Role Switcher & Auth */}
+          {/* Authenticated User Pill + Password + Logout */}
           <div className="flex items-center gap-2">
-            <div className="flex items-center gap-1.5 rounded-lg border border-[#8FA68C] bg-[#A9BBA3]/30 px-2.5 py-1">
-              <label htmlFor="role-select" className="text-xs font-semibold text-[#5A4632]">
-                Role:
-              </label>
-              <select
-                id="role-select"
-                value={role}
-                onChange={(e) => handleRoleChange(e.target.value as UserRole)}
-                className="bg-transparent text-xs font-semibold text-[#1F3D2F] focus:outline-none cursor-pointer"
-              >
-                {Object.entries(ROLE_META).map(([key, meta]) => (
-                  <option key={key} value={key}>
-                    {meta.label}
-                  </option>
-                ))}
-              </select>
-            </div>
+            {user && (
+              <div className="flex items-center gap-1.5 rounded-lg border border-[#8FA68C] bg-[#A9BBA3]/30 px-2.5 py-1 text-xs">
+                <span className="font-bold text-[#1F3D2F]">{user.name}</span>
+                <span className="rounded bg-[#1F3D2F] px-1.5 py-0.5 text-[10px] font-semibold text-[#EFEBDD]">
+                  {ROLE_META[user.role].label}
+                </span>
+              </div>
+            )}
             <button
               type="button"
-              onClick={() => setLoginOpen(true)}
+              onClick={() => {
+                setPwMsg(null);
+                setPwOpen(true);
+              }}
               className="btn-sage flex items-center gap-1 px-2.5 py-1 text-xs"
-              title="Sign in with email & password"
+              title="Change Password"
             >
-              <LogIn className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">{user ? user.name.split(' ')[0] : 'Sign in'}</span>
+              <KeyRound className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Password</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="btn-forest flex items-center gap-1 px-2.5 py-1 text-xs"
+              title="Sign Out"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Logout</span>
             </button>
           </div>
         </div>
@@ -149,7 +147,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
       {/* Main Content */}
       <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-5">{children}</main>
 
-      {/* Mobile Bottom Navigation (Operator phone-friendly) */}
+      {/* Mobile Bottom Navigation */}
       <nav
         className="sticky bottom-0 z-30 flex md:hidden items-center justify-around border-t border-[#8FA68C] bg-[#EFEBDD] px-1 py-1.5"
         aria-label="Mobile navigation"
@@ -175,54 +173,57 @@ export function Layout({ children }: { children: React.ReactNode }) {
         })}
       </nav>
 
-      {/* Sign-In Modal */}
-      {loginOpen && (
+      {/* Change Password Modal */}
+      {pwOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#1F3D2F]/50 p-4">
           <div className="surface-card w-full max-w-md p-5 shadow-xl bg-[#EFEBDD]">
             <div className="flex items-center justify-between border-b border-[#8FA68C] pb-3">
-              <h2 className="font-display text-lg font-bold">Sign In to CompostIQ</h2>
+              <h2 className="font-display text-lg font-bold">Change Password</h2>
               <button
                 type="button"
-                onClick={() => setLoginOpen(false)}
+                onClick={() => setPwOpen(false)}
                 className="rounded-lg p-1 text-[#5A4632] hover:bg-[#A9BBA3]/40"
               >
                 <X className="h-5 w-5" />
               </button>
             </div>
-            <form onSubmit={handleCredentialSubmit} className="mt-4 space-y-3">
+            <form onSubmit={handlePasswordSubmit} className="mt-4 space-y-3">
               <div>
-                <label className="block text-xs font-semibold text-[#5A4632]">Email</label>
-                <input
-                  type="email"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-[#8FA68C] bg-[#EFEBDD] px-3 py-2 text-sm text-[#1F3D2F]"
-                  required
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-[#5A4632]">Password</label>
+                <label className="block text-xs font-semibold text-[#5A4632]">Current Password</label>
                 <input
                   type="password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
+                  value={currentPassword}
+                  onChange={(e) => setCurrentPassword(e.target.value)}
                   className="mt-1 w-full rounded-lg border border-[#8FA68C] bg-[#EFEBDD] px-3 py-2 text-sm text-[#1F3D2F]"
                   required
                 />
               </div>
-              {loginError && (
-                <p className="rounded-lg bg-[#A4543A] px-3 py-2 text-xs font-medium text-[#EFEBDD]">
-                  {loginError}
+              <div>
+                <label className="block text-xs font-semibold text-[#5A4632]">
+                  New Password (min 8 characters)
+                </label>
+                <input
+                  type="password"
+                  minLength={8}
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-[#8FA68C] bg-[#EFEBDD] px-3 py-2 text-sm text-[#1F3D2F]"
+                  required
+                />
+              </div>
+              {pwMsg && (
+                <p
+                  className={`rounded-lg px-3 py-2 text-xs font-medium ${
+                    pwMsg.ok
+                      ? 'border border-[#1F3D2F] bg-[#A9BBA3]/45 text-[#1F3D2F]'
+                      : 'bg-[#A4543A] text-[#EFEBDD]'
+                  }`}
+                >
+                  {pwMsg.text}
                 </p>
               )}
-              <div className="rounded-lg border border-[#8FA68C] bg-[#A9BBA3]/25 p-2.5 text-xs text-[#5A4632]">
-                Demo password for all seeded accounts: <code className="font-semibold text-[#1F3D2F]">compostiq2026</code>
-                <div className="mt-1">
-                  admin@shantiniketan.in · ramesh@shantiniketan.in · sharma302@shantiniketan.in · aarav@greenroots.in · platform@compostiq.io
-                </div>
-              </div>
               <button type="submit" className="btn-forest w-full py-2 text-sm">
-                Sign In
+                Update Password
               </button>
             </form>
           </div>

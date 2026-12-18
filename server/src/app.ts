@@ -7,7 +7,7 @@ import { createApiRouter } from './routes/api.js';
 
 export function createApp(db: DatabaseSync, options?: { serveClient?: boolean }): express.Express {
   const app = express();
-  app.use(cors());
+  app.use(cors({ origin: true, credentials: true }));
   app.use(express.json({ limit: '1mb' }));
 
   app.use('/api', createApiRouter(db));

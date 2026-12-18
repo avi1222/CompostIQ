@@ -4,6 +4,7 @@ import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxi
 import { apiFetch } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { EstimateBadge, MeasuredBadge } from '../components/DataBadge';
+import { UserPasswordAdminCard } from '../components/UserPasswordAdminCard';
 
 interface ImpactResponse {
   societyId: string;
@@ -258,6 +259,8 @@ export function ImpactPage() {
           </form>
         </div>
       </div>
+
+      {canEditSettings && <UserPasswordAdminCard />}
     </div>
   );
 }

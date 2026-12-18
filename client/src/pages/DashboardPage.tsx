@@ -29,7 +29,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { apiFetch, ApiError, getStoredToken } from '../api/client';
+import { apiFetch, ApiError } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { EstimateBadge, SourceBadge } from '../components/DataBadge';
 import { SlidingGrid, type TwinDrawer, type TwinSlot } from '../components/SlidingGrid';
@@ -38,7 +38,6 @@ interface UnitSnapshot {
   unit: {
     id: string;
     name: string;
-    device_key: string;
     doorOpen: boolean;
     water_tank_pct: number;
     neem_tank_pct: number;
@@ -116,7 +115,7 @@ const FIVE_STEPS = [
 ];
 
 export function DashboardPage() {
-  const { user, activeUnitId } = useAuth();
+  const { user, activeUnitId, demoMode } = useAuth();
   const [snapshot, setSnapshot] = useState<UnitSnapshot | null>(null);
   const [selectedSlotNum, setSelectedSlotNum] = useState<number>(3);
   const [loading, setLoading] = useState(true);
@@ -141,9 +140,7 @@ export function DashboardPage() {
 
   useEffect(() => {
     loadSnapshot();
-    const token = getStoredToken();
-    if (!token) return;
-    const es = new EventSource(`/api/units/${activeUnitId}/stream?token=${encodeURIComponent(token)}`);
+    const es = new EventSource(`/api/units/${activeUnitId}/stream`);
     const handleEvent = (ev: MessageEvent) => {
       try {
         const next = JSON.parse(ev.data) as UnitSnapshot;
@@ -370,17 +367,20 @@ export function DashboardPage() {
                 <FastForward className="h-3.5 w-3.5" />
                 24h Shift
               </button>
-              <button
-                type="button"
-                onClick={() => runSimControl('RESET')}
-                className="btn-sage flex items-center gap-1 px-2.5 py-1 text-xs"
-              >
-                <RotateCcw className="h-3.5 w-3.5" />
-                Reset Demo
-              </button>
+              {demoMode && (
+                <button
+                  type="button"
+                  onClick={() => runSimControl('RESET')}
+                  className="btn-sage flex items-center gap-1 px-2.5 py-1 text-xs"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  Reset Demo
+                </button>
+              )}
             </div>
 
-            <div className="flex flex-wrap items-center gap-1.5">
+            {demoMode && (
+              <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-xs font-bold text-[#5A4632]">Inject Fault (Slot {selectedSlotNum}):</span>
               <button
                 type="button"
@@ -432,6 +432,7 @@ export function DashboardPage() {
                 Clear Faults
               </button>
             </div>
+            )}
           </div>
         </div>
       )}

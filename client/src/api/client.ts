@@ -17,20 +17,6 @@ export interface AuthUser {
   location: string | null;
 }
 
-const TOKEN_KEY = 'compostiq_token';
-
-export function getStoredToken(): string | null {
-  return localStorage.getItem(TOKEN_KEY);
-}
-
-export function setStoredToken(token: string | null): void {
-  if (token) {
-    localStorage.setItem(TOKEN_KEY, token);
-  } else {
-    localStorage.removeItem(TOKEN_KEY);
-  }
-}
-
 export class ApiError extends Error {
   status: number;
   data: Record<string, unknown>;
@@ -41,20 +27,17 @@ export class ApiError extends Error {
   }
 }
 
-export async function apiFetch<T>(
-  url: string,
-  options: RequestInit & { tokenOverride?: string | null } = {}
-): Promise<T> {
-  const token = options.tokenOverride !== undefined ? options.tokenOverride : getStoredToken();
+export async function apiFetch<T>(url: string, options: RequestInit = {}): Promise<T> {
   const headers = new Headers(options.headers);
-  if (token && !headers.has('Authorization')) {
-    headers.set('Authorization', `Bearer ${token}`);
-  }
   if (options.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
 
-  const res = await fetch(url, { ...options, headers });
+  const res = await fetch(url, {
+    ...options,
+    headers,
+    credentials: 'include',
+  });
   const text = await res.text();
   let json: Record<string, unknown> = {};
   try {
