@@ -299,7 +299,73 @@ export function createDatabase(dbPath: string): DatabaseSync {
       motor_overcurrent_amps REAL NOT NULL DEFAULT 4.5,
       prelock_fill_pct REAL NOT NULL DEFAULT 85,
       min_harvest_age_days INTEGER NOT NULL DEFAULT 21,
-      min_harvest_maturity_pct INTEGER NOT NULL DEFAULT 90
+      min_harvest_maturity_pct INTEGER NOT NULL DEFAULT 90,
+      co2e_source_note TEXT NOT NULL DEFAULT 'IPCC / EPA organic waste landfill methane diversion assumption'
+    );
+
+    CREATE TABLE IF NOT EXISTS sensor_readings_hourly (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      unit_id TEXT NOT NULL REFERENCES units(id),
+      slot_number INTEGER NOT NULL,
+      hour_bucket TEXT NOT NULL,
+      avg_temp_c REAL NOT NULL,
+      avg_moisture_pct REAL NOT NULL,
+      avg_weight_kg REAL NOT NULL,
+      avg_motor_current_a REAL NOT NULL,
+      sample_count INTEGER NOT NULL,
+      source TEXT NOT NULL,
+      UNIQUE(unit_id, slot_number, hour_bucket, source)
+    );
+
+    CREATE TABLE IF NOT EXISTS device_keys (
+      id TEXT PRIMARY KEY,
+      unit_id TEXT NOT NULL REFERENCES units(id),
+      label TEXT NOT NULL,
+      key_prefix TEXT NOT NULL,
+      key_hash TEXT NOT NULL UNIQUE,
+      status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK(status IN ('ACTIVE', 'REVOKED')),
+      created_by TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      revoked_at TEXT,
+      last_used_at TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS device_commands (
+      id TEXT PRIMARY KEY,
+      unit_id TEXT NOT NULL REFERENCES units(id),
+      slot_number INTEGER,
+      command_type TEXT NOT NULL,
+      payload_json TEXT NOT NULL,
+      status TEXT NOT NULL CHECK(status IN ('queued', 'delivered', 'acked', 'executed', 'failed', 'timed_out')),
+      requested_by TEXT NOT NULL,
+      requested_role TEXT NOT NULL,
+      automated INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      delivered_at TEXT,
+      acked_at TEXT,
+      completed_at TEXT,
+      expires_at TEXT NOT NULL,
+      result_json TEXT
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_device_commands_unit_status
+      ON device_commands(unit_id, status, created_at ASC);
+
+    CREATE TABLE IF NOT EXISTS device_configs (
+      unit_id TEXT PRIMARY KEY REFERENCES units(id),
+      config_json TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS bringup_checks (
+      unit_id TEXT NOT NULL REFERENCES units(id),
+      step_id TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'PENDING' CHECK(status IN ('PENDING', 'PASSED', 'FAILED')),
+      measured_value TEXT,
+      notes TEXT,
+      updated_by TEXT,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (unit_id, step_id)
     );
 
     CREATE TABLE IF NOT EXISTS autopilot_config (
@@ -351,6 +417,13 @@ export function createDatabase(dbPath: string): DatabaseSync {
   ensureColumn(db, 'units', 'emergency_stop_reason', 'TEXT');
   ensureColumn(db, 'units', 'emergency_stop_at', 'TEXT');
   ensureColumn(db, 'units', 'emergency_stop_by', 'TEXT');
+  ensureColumn(db, 'units', 'device_meta_json', 'TEXT');
+  ensureColumn(
+    db,
+    'settings',
+    'co2e_source_note',
+    "TEXT NOT NULL DEFAULT 'IPCC / EPA organic waste landfill methane diversion assumption'"
+  );
   ensureMarketplaceDraftSupport(db);
 
   return db;

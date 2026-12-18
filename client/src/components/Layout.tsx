@@ -13,6 +13,7 @@ import {
   PackageCheck,
   QrCode,
   ShoppingBag,
+  Wrench,
   X,
 } from 'lucide-react';
 import { getLandingRoute, useAuth } from '../context/AuthContext';
@@ -45,6 +46,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
     { to: '/impact', label: 'Impact', icon: BarChart3, roles: ['society_admin', 'operator', 'resident', 'platform_admin'] },
     { to: '/autopilot', label: 'Autopilot', icon: Bot, roles: ['society_admin', 'operator', 'platform_admin'] },
     { to: '/iot', label: 'ESP32 / IoT', icon: Cpu, roles: ['society_admin', 'operator', 'platform_admin'] },
+    { to: '/bringup', label: 'Bring-up', icon: Wrench, roles: ['society_admin', 'operator', 'platform_admin'] },
     { to: '/admin', label: 'Multi-Society', icon: Building2, roles: ['platform_admin'] },
   ].filter((item) => item.roles.includes(role));
 

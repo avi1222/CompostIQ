@@ -10,8 +10,10 @@ import { seedDatabase } from './db/seed.js';
 import { createApp } from './app.js';
 import { stepSimulationTick } from './domain/simulation.js';
 import { runAutopilotTick } from './domain/autopilot.js';
+import { runTelemetryRetention, sweepTimedOutDeviceCommands } from './domain/hardware.js';
 import type { UnitRow } from './types.js';
 
+const HOST = process.env.HOST || '0.0.0.0';
 const PORT = Number(process.env.PORT || 3001);
 const DB_PATH = process.env.DB_PATH || path.resolve(process.cwd(), 'data', 'compostiq.db');
 
@@ -34,19 +36,29 @@ const simTimer = setInterval(() => {
 
 const autopilotTimer = setInterval(() => {
   try {
+    sweepTimedOutDeviceCommands(db);
     runAutopilotTick(db);
   } catch (err) {
     console.error('[autopilot loop error]', err);
   }
 }, 15000);
 
-const server = app.listen(PORT, () => {
-  console.log(`CompostIQ Virtual Twin server listening on http://localhost:${PORT}`);
+const retentionTimer = setInterval(() => {
+  try {
+    runTelemetryRetention(db);
+  } catch (err) {
+    console.error('[telemetry retention error]', err);
+  }
+}, 3600 * 1000);
+
+const server = app.listen(PORT, HOST, () => {
+  console.log(`CompostIQ Virtual Twin server listening on http://${HOST}:${PORT}`);
 });
 
 function shutdown() {
   clearInterval(simTimer);
   clearInterval(autopilotTimer);
+  clearInterval(retentionTimer);
   server.close(() => {
     db.close();
     process.exit(0);

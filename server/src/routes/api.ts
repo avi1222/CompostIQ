@@ -1,4 +1,5 @@
 import express from 'express';
+import os from 'node:os';
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import {
@@ -10,10 +11,29 @@ import {
   toAuthUser,
 } from '../auth/rbac.js';
 import { hashPassword, verifyPassword } from '../auth/password.js';
+import {
+  authenticateDeviceKey,
+  provisionDeviceKey,
+  revokeDeviceKey,
+  rotateDeviceKey,
+  sanitizeKeyMeta,
+} from '../auth/deviceKeys.js';
 import { isDemoMode } from '../config.js';
 import { defaultAiEngine } from '../ai/engine.js';
 import { evaluateHarvestLock } from '../domain/harvestLock.js';
 import { executeActuatorAction } from '../domain/actuators.js';
+import {
+  ackDeviceCommand,
+  buildEsp32ConfigPayload,
+  deliverQueuedCommands,
+  getBringupChecklist,
+  getUnitDeviceConfig,
+  processReadingBatch,
+  recordDeviceHeartbeat,
+  runTelemetryRetention,
+  updateBringupStep,
+  updateUnitDeviceConfig,
+} from '../domain/hardware.js';
 import {
   DEFAULT_AUTOPILOT_RULES,
   autoDraftListingForBatch,
@@ -32,13 +52,12 @@ import { seedDatabase } from '../db/seed.js';
 import type {
   AutopilotRunRow,
   BatchRow,
+  DeviceKeyRow,
   DrawerRow,
-  FaultCode,
   SettingsRow,
   SlotRow,
   SocietyRow,
   UnitRow,
-  UserRole,
   UserRow,
 } from '../types.js';
 
@@ -597,11 +616,11 @@ export function createApiRouter(db: DatabaseSync): express.Router {
         automated: false,
       });
 
-      if (outcome.httpStatus !== 200) {
+      if (outcome.httpStatus !== 200 && outcome.httpStatus !== 202) {
         res.status(outcome.httpStatus).json(outcome);
         return;
       }
-      res.json(outcome);
+      res.status(outcome.httpStatus).json(outcome);
     }
   );
 
@@ -641,19 +660,19 @@ export function createApiRouter(db: DatabaseSync): express.Router {
 
   // ---------------- REAL DEVICE INGESTION (ESP32) ----------------
   router.post('/readings', (req, res) => {
-    const deviceKey = req.header('X-Device-Key');
-    if (!deviceKey) {
+    const rawKey = req.header('X-Device-Key');
+    if (!rawKey) {
       res.status(401).json({ error: 'Missing X-Device-Key header' });
       return;
     }
 
-    const unit = db.prepare('SELECT * FROM units WHERE device_key = ?').get(deviceKey) as UnitRow | undefined;
-    if (!unit) {
-      res.status(401).json({ error: 'Invalid X-Device-Key' });
+    const auth = authenticateDeviceKey(db, rawKey);
+    if (!auth) {
+      res.status(401).json({ error: 'Invalid or revoked X-Device-Key' });
       return;
     }
 
-    const schema = z.object({
+    const readingSchema = z.object({
       slot_number: z.number().int().min(1).max(7),
       temperature_c: z.number().min(-150).max(150),
       moisture_pct: z.number().min(-10).max(120),
@@ -663,112 +682,340 @@ export function createApiRouter(db: DatabaseSync): express.Router {
       recorded_at: z.string().datetime().optional(),
     });
 
-    const parsed = schema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({ error: 'Invalid ESP32 reading payload', details: parsed.error.flatten() });
-      return;
-    }
+    const batchSchema = z.object({
+      readings: z.array(readingSchema).min(1).max(100),
+    });
 
-    const d = parsed.data;
-    const recordedAt = d.recorded_at ?? new Date().toISOString();
-    const overrideUntil = new Date(Date.now() + 10 * 60 * 1000).toISOString();
-
-    const slot = db
-      .prepare('SELECT * FROM slots WHERE unit_id = ? AND slot_number = ?')
-      .get(unit.id, d.slot_number) as SlotRow | undefined;
-    if (!slot) {
-      res.status(404).json({ error: 'Slot not found on unit' });
-      return;
-    }
-
-    const faultCode: FaultCode =
-      d.temperature_c <= -50 || d.temperature_c > 110 || d.moisture_pct < 0 || d.moisture_pct > 100
-        ? 'SENSOR_FAULT'
-        : d.motor_current_a && d.motor_current_a > 4.5
-        ? 'MOTOR_JAM'
-        : 'NONE';
-
-    const newWeight = d.weight_kg ?? slot.upper_weight_kg;
-    const newCurrent = d.motor_current_a ?? slot.motor_current_a;
-
-    if (typeof d.door_open === 'boolean') {
-      db.prepare('UPDATE units SET door_open = ?, last_heartbeat_at = ? WHERE id = ?').run(
-        d.door_open ? 1 : 0,
-        recordedAt,
-        unit.id
-      );
+    let items: Array<z.infer<typeof readingSchema>> = [];
+    if (req.body && Array.isArray(req.body.readings)) {
+      const parsedBatch = batchSchema.safeParse(req.body);
+      if (!parsedBatch.success) {
+        res.status(400).json({ error: 'Invalid ESP32 batch reading payload', details: parsedBatch.error.flatten() });
+        return;
+      }
+      items = parsedBatch.data.readings;
     } else {
-      db.prepare('UPDATE units SET last_heartbeat_at = ? WHERE id = ?').run(recordedAt, unit.id);
+      const parsedSingle = readingSchema.safeParse(req.body);
+      if (!parsedSingle.success) {
+        res.status(400).json({ error: 'Invalid ESP32 reading payload', details: parsedSingle.error.flatten() });
+        return;
+      }
+      items = [parsedSingle.data];
     }
 
-    db.prepare(`
-      UPDATE slots
-      SET temp_c = ?, moisture_pct = ?, upper_weight_kg = ?, motor_current_a = ?,
-          source = 'real_device', real_override_until = ?, last_reading_at = ?, fault_code = ?
-      WHERE id = ?
-    `).run(d.temperature_c, d.moisture_pct, newWeight, newCurrent, overrideUntil, recordedAt, faultCode, slot.id);
-
-    db.prepare(`
-      INSERT INTO sensor_readings (unit_id, slot_number, batch_id, temp_c, moisture_pct, weight_kg, motor_current_a, source, recorded_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 'real_device', ?)
-    `).run(unit.id, d.slot_number, slot.active_batch_id, d.temperature_c, d.moisture_pct, newWeight, newCurrent, recordedAt);
-
-    if (slot.active_batch_id && faultCode !== 'SENSOR_FAULT') {
-      db.prepare("UPDATE batches SET peak_temp_c = MAX(peak_temp_c, ?), data_source = 'real_device' WHERE id = ?").run(
-        d.temperature_c,
-        slot.active_batch_id
-      );
-    }
-
-    db.prepare(`
-      INSERT INTO processing_events (unit_id, slot_number, batch_id, event_type, actor_name, actor_role, status, details_json, source, created_at)
-      VALUES (?, ?, ?, 'REAL_DEVICE_TELEMETRY', 'ESP32-S3 Edge Node', 'device', 'EXECUTED', ?, 'real_device', ?)
-    `).run(
-      unit.id,
-      d.slot_number,
-      slot.active_batch_id,
-      JSON.stringify({
-        temperatureC: d.temperature_c,
-        moisturePct: d.moisture_pct,
-        weightKg: newWeight,
-        simulatorPausedUntil: overrideUntil,
-      }),
-      recordedAt
-    );
-
-    const updatedUnit = db.prepare('SELECT * FROM units WHERE id = ?').get(unit.id) as unknown as UnitRow;
-    const updatedSlot = db.prepare('SELECT * FROM slots WHERE id = ?').get(slot.id) as unknown as SlotRow;
+    const result = processReadingBatch(db, auth.unit, items);
+    const firstSlot = items[0].slot_number;
+    const updatedUnit = db.prepare('SELECT * FROM units WHERE id = ?').get(auth.unit.id) as unknown as UnitRow;
+    const updatedSlot = db
+      .prepare('SELECT * FROM slots WHERE unit_id = ? AND slot_number = ?')
+      .get(auth.unit.id, firstSlot) as unknown as SlotRow;
     const anomalies = defaultAiEngine.detectAnomalies({ unit: updatedUnit, slot: updatedSlot });
 
-    for (const a of anomalies) {
-      db.prepare(`
-        INSERT INTO alerts (unit_id, slot_number, batch_id, severity, code, title, reason, recommendation, supporting_data_json, resolved, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
-      `).run(
-        unit.id,
-        d.slot_number,
-        slot.active_batch_id,
-        a.severity,
-        a.code,
-        a.title,
-        a.reason,
-        a.recommendation,
-        JSON.stringify(a.supportingData),
-        recordedAt
-      );
-    }
-
-    twinEvents.emit(`unit:${unit.id}`, { type: 'real_reading', unitId: unit.id, slotNumber: d.slot_number });
-
     res.status(201).json({
-      accepted: true,
-      unitId: unit.id,
-      slotNumber: d.slot_number,
-      source: 'real_device',
-      simulatorPausedForSlotUntil: overrideUntil,
+      ...result,
+      slotNumber: firstSlot,
       anomalies,
     });
   });
+
+  // ---------------- DEVICE AUTHENTICATED ENDPOINTS (HEARTBEAT, COMMANDS, CONFIG) ----------------
+  function requireDeviceKeyForUnit(req: express.Request, res: express.Response): { unit: UnitRow } | null {
+    const rawKey = req.header('X-Device-Key');
+    if (!rawKey) {
+      res.status(401).json({ error: 'Missing X-Device-Key header' });
+      return null;
+    }
+    const auth = authenticateDeviceKey(db, rawKey);
+    if (!auth) {
+      res.status(401).json({ error: 'Invalid or revoked X-Device-Key' });
+      return null;
+    }
+    if (auth.unit.id !== String(req.params.unitId)) {
+      res.status(403).json({ error: 'Device key does not match requested unitId' });
+      return null;
+    }
+    return { unit: auth.unit };
+  }
+
+  router.post('/devices/:unitId/heartbeat', (req, res) => {
+    const dev = requireDeviceKeyForUnit(req, res);
+    if (!dev) return;
+
+    const schema = z.object({
+      firmwareVersion: z.string().max(40).optional(),
+      wifiRssi: z.number().min(-120).max(0).optional(),
+      freeHeap: z.number().int().min(0).optional(),
+      uptimeSec: z.number().min(0).optional(),
+      doorOpen: z.boolean().optional(),
+      waterTankPct: z.number().min(0).max(100).optional(),
+      neemTankPct: z.number().min(0).max(100).optional(),
+      dryLeafHopperPct: z.number().min(0).max(100).optional(),
+      ds18b20DetectedAddresses: z.array(z.string().max(32)).max(16).optional(),
+    });
+    const parsed = schema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid heartbeat payload' });
+      return;
+    }
+    res.json(recordDeviceHeartbeat(db, dev.unit.id, parsed.data));
+  });
+
+  router.get('/devices/:unitId/commands', (req, res) => {
+    const dev = requireDeviceKeyForUnit(req, res);
+    if (!dev) return;
+    const commands = deliverQueuedCommands(db, dev.unit.id);
+    res.json({ unitId: dev.unit.id, commands });
+  });
+
+  router.post('/devices/:unitId/commands/:cid/ack', (req, res) => {
+    const dev = requireDeviceKeyForUnit(req, res);
+    if (!dev) return;
+    const schema = z.object({
+      status: z.enum(['acked', 'executed', 'failed']),
+      result: z.record(z.string(), z.unknown()).optional(),
+      error: z.string().max(300).optional(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid command ack payload' });
+      return;
+    }
+    const updated = ackDeviceCommand(db, dev.unit.id, String(req.params.cid), parsed.data);
+    if (!updated) {
+      res.status(404).json({ error: 'Command not found for unit' });
+      return;
+    }
+    res.json({ command: updated });
+  });
+
+  router.get('/devices/:unitId/config', (req, res) => {
+    const dev = requireDeviceKeyForUnit(req, res);
+    if (!dev) return;
+    res.json(buildEsp32ConfigPayload(db, dev.unit));
+  });
+
+  // ---------------- UI DEVICE KEYS, CONFIG, COMMAND HISTORY & BRINGUP ----------------
+  router.get(
+    '/devices/:unitId/keys',
+    authenticate,
+    requireRole('operator', 'society_admin', 'platform_admin'),
+    (req, res) => {
+      const unit = db.prepare('SELECT * FROM units WHERE id = ?').get(String(req.params.unitId)) as UnitRow | undefined;
+      if (!unit) {
+        res.status(404).json({ error: 'Unit not found' });
+        return;
+      }
+      if (!assertSocietyScope(req, res, unit.society_id)) return;
+      const rows = db
+        .prepare('SELECT * FROM device_keys WHERE unit_id = ? ORDER BY created_at DESC')
+        .all(unit.id) as unknown as DeviceKeyRow[];
+      res.json({ keys: rows.map(sanitizeKeyMeta) });
+    }
+  );
+
+  router.post(
+    '/devices/:unitId/keys',
+    authenticate,
+    requireRole('society_admin', 'platform_admin'),
+    (req, res) => {
+      const unit = db.prepare('SELECT * FROM units WHERE id = ?').get(String(req.params.unitId)) as UnitRow | undefined;
+      if (!unit) {
+        res.status(404).json({ error: 'Unit not found' });
+        return;
+      }
+      if (!assertSocietyScope(req, res, unit.society_id)) return;
+      const schema = z.object({ label: z.string().min(2).max(80) });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Provide a descriptive key label (min 2 chars)' });
+        return;
+      }
+      const provisioned = provisionDeviceKey(db, unit.id, parsed.data.label, req.user!.name);
+      res.status(201).json(provisioned);
+    }
+  );
+
+  router.post(
+    '/devices/:unitId/keys/:keyId/rotate',
+    authenticate,
+    requireRole('society_admin', 'platform_admin'),
+    (req, res) => {
+      const unit = db.prepare('SELECT * FROM units WHERE id = ?').get(String(req.params.unitId)) as UnitRow | undefined;
+      if (!unit) {
+        res.status(404).json({ error: 'Unit not found' });
+        return;
+      }
+      if (!assertSocietyScope(req, res, unit.society_id)) return;
+      const rotated = rotateDeviceKey(db, unit.id, String(req.params.keyId), req.user!.name);
+      if (!rotated) {
+        res.status(404).json({ error: 'Device key not found' });
+        return;
+      }
+      res.status(201).json(rotated);
+    }
+  );
+
+  router.post(
+    '/devices/:unitId/keys/:keyId/revoke',
+    authenticate,
+    requireRole('society_admin', 'platform_admin'),
+    (req, res) => {
+      const unit = db.prepare('SELECT * FROM units WHERE id = ?').get(String(req.params.unitId)) as UnitRow | undefined;
+      if (!unit) {
+        res.status(404).json({ error: 'Unit not found' });
+        return;
+      }
+      if (!assertSocietyScope(req, res, unit.society_id)) return;
+      const ok = revokeDeviceKey(db, unit.id, String(req.params.keyId));
+      if (!ok) {
+        res.status(404).json({ error: 'Active device key not found' });
+        return;
+      }
+      res.json({ revoked: true });
+    }
+  );
+
+  router.get(
+    '/devices/:unitId/commands/history',
+    authenticate,
+    requireRole('operator', 'society_admin', 'platform_admin'),
+    (req, res) => {
+      const unit = db.prepare('SELECT * FROM units WHERE id = ?').get(String(req.params.unitId)) as UnitRow | undefined;
+      if (!unit) {
+        res.status(404).json({ error: 'Unit not found' });
+        return;
+      }
+      if (!assertSocietyScope(req, res, unit.society_id)) return;
+      const commands = db
+        .prepare('SELECT * FROM device_commands WHERE unit_id = ? ORDER BY created_at DESC LIMIT 40')
+        .all(unit.id);
+      res.json({ commands });
+    }
+  );
+
+  router.get(
+    '/units/:unitId/device-config',
+    authenticate,
+    requireRole('operator', 'society_admin', 'platform_admin'),
+    (req, res) => {
+      const unit = db.prepare('SELECT * FROM units WHERE id = ?').get(String(req.params.unitId)) as UnitRow | undefined;
+      if (!unit) {
+        res.status(404).json({ error: 'Unit not found' });
+        return;
+      }
+      if (!assertSocietyScope(req, res, unit.society_id)) return;
+      res.json(getUnitDeviceConfig(db, unit.id));
+    }
+  );
+
+  router.put(
+    '/units/:unitId/device-config',
+    authenticate,
+    requireRole('operator', 'society_admin', 'platform_admin'),
+    (req, res) => {
+      const unit = db.prepare('SELECT * FROM units WHERE id = ?').get(String(req.params.unitId)) as UnitRow | undefined;
+      if (!unit) {
+        res.status(404).json({ error: 'Unit not found' });
+        return;
+      }
+      if (!assertSocietyScope(req, res, unit.society_id)) return;
+      const schema = z.object({
+        hx711ScaleFactor: z.number().min(10).max(50000).optional(),
+        hx711TareOffset: z.number().min(-1000000).max(1000000).optional(),
+        moistureDryAdc: z.number().int().min(500).max(4095).optional(),
+        moistureWetAdc: z.number().int().min(100).max(4000).optional(),
+        postIntervalSec: z.number().int().min(10).max(300).optional(),
+        commandPollSec: z.number().int().min(2).max(60).optional(),
+        heartbeatSec: z.number().int().min(10).max(300).optional(),
+        slotMap: z.record(z.string(), z.number().int().min(0).max(15)).optional(),
+        ds18b20Addresses: z.record(z.string(), z.string().max(32)).optional(),
+      });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid device config payload', details: parsed.error.flatten() });
+        return;
+      }
+      res.json(updateUnitDeviceConfig(db, unit.id, parsed.data));
+    }
+  );
+
+  router.get(
+    '/units/:unitId/bringup',
+    authenticate,
+    requireRole('operator', 'society_admin', 'platform_admin'),
+    (req, res) => {
+      const unit = db.prepare('SELECT * FROM units WHERE id = ?').get(String(req.params.unitId)) as UnitRow | undefined;
+      if (!unit) {
+        res.status(404).json({ error: 'Unit not found' });
+        return;
+      }
+      if (!assertSocietyScope(req, res, unit.society_id)) return;
+      res.json({
+        steps: getBringupChecklist(db, unit.id),
+        deviceMeta: unit.device_meta_json ? JSON.parse(unit.device_meta_json) : null,
+      });
+    }
+  );
+
+  router.put(
+    '/units/:unitId/bringup/:stepId',
+    authenticate,
+    requireRole('operator', 'society_admin', 'platform_admin'),
+    (req, res) => {
+      const unit = db.prepare('SELECT * FROM units WHERE id = ?').get(String(req.params.unitId)) as UnitRow | undefined;
+      if (!unit) {
+        res.status(404).json({ error: 'Unit not found' });
+        return;
+      }
+      if (!assertSocietyScope(req, res, unit.society_id)) return;
+      const schema = z.object({
+        status: z.enum(['PENDING', 'PASSED', 'FAILED']),
+        measuredValue: z.string().max(120).optional(),
+        notes: z.string().max(400).optional(),
+      });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid bringup update payload' });
+        return;
+      }
+      res.json({
+        steps: updateBringupStep(db, unit.id, String(req.params.stepId), parsed.data, req.user!.name),
+      });
+    }
+  );
+
+  router.get(
+    '/iot/network-info',
+    authenticate,
+    requireRole('operator', 'society_admin', 'platform_admin'),
+    (_req, res) => {
+      const nets = os.networkInterfaces();
+      const lanIps: Array<{ iface: string; address: string }> = [];
+      for (const [name, addrs] of Object.entries(nets)) {
+        for (const a of addrs ?? []) {
+          if (a.family === 'IPv4' && !a.internal) {
+            lanIps.push({ iface: name, address: a.address });
+          }
+        }
+      }
+      const port = Number(process.env.PORT || 3001);
+      res.json({
+        hostBinding: process.env.HOST || '0.0.0.0',
+        port,
+        lanIps,
+        recommendedUrl: lanIps[0] ? `http://${lanIps[0].address}:${port}` : `http://<laptop-LAN-IP>:${port}`,
+      });
+    }
+  );
+
+  router.post(
+    '/admin/telemetry/retention',
+    authenticate,
+    requireRole('platform_admin'),
+    (_req, res) => {
+      res.json(runTelemetryRetention(db));
+    }
+  );
 
   router.get(
     '/readings',
@@ -1616,6 +1863,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
         co2_resp_ratio: z.number().min(0.01).max(0.5).optional(),
         rejects_ratio: z.number().min(0).max(0.3).optional(),
         co2e_saved_per_kg_waste: z.number().min(0.1).max(5).optional(),
+        co2e_source_note: z.string().min(3).max(300).optional(),
         prelock_fill_pct: z.number().min(50).max(100).optional(),
         min_harvest_age_days: z.number().int().min(7).max(60).optional(),
         min_harvest_maturity_pct: z.number().int().min(50).max(100).optional(),
@@ -1631,7 +1879,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
       db.prepare(`
         UPDATE settings
         SET compost_yield_ratio = ?, water_evap_ratio = ?, co2_resp_ratio = ?, rejects_ratio = ?,
-            co2e_saved_per_kg_waste = ?, prelock_fill_pct = ?, min_harvest_age_days = ?, min_harvest_maturity_pct = ?
+            co2e_saved_per_kg_waste = ?, co2e_source_note = ?, prelock_fill_pct = ?, min_harvest_age_days = ?, min_harvest_maturity_pct = ?
         WHERE society_id = ?
       `).run(
         merged.compost_yield_ratio,
@@ -1639,6 +1887,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
         merged.co2_resp_ratio,
         merged.rejects_ratio,
         merged.co2e_saved_per_kg_waste,
+        merged.co2e_source_note ?? 'IPCC / EPA organic waste landfill methane diversion assumption',
         merged.prelock_fill_pct,
         merged.min_harvest_age_days,
         merged.min_harvest_maturity_pct,

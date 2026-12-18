@@ -425,7 +425,7 @@ export function DashboardPage() {
               )}
             </div>
 
-            {demoMode && (
+            {demoMode && selectedSlot?.source !== 'real_device' && (
               <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-xs font-bold text-[#5A4632]">Inject Fault (Slot {selectedSlotNum}):</span>
               <button

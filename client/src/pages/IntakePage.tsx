@@ -34,6 +34,7 @@ interface UnitIntakeSnapshot {
     day_in_cycle: number;
     active_batch_id: string | null;
     upper_weight_kg: number;
+    source?: 'simulated' | 'real_device';
   }>;
   recentIntakes: IntakeLog[];
 }
@@ -46,7 +47,7 @@ const RESIDENTS_PRESETS = [
 ];
 
 export function IntakePage() {
-  const { activeUnitId, user } = useAuth();
+  const { activeUnitId, user, demoMode } = useAuth();
   const [snap, setSnap] = useState<UnitIntakeSnapshot | null>(null);
   const [residentIdx, setResidentIdx] = useState(0);
   const [authMethod, setAuthMethod] = useState<'RFID' | 'QR'>('RFID');
@@ -270,7 +271,7 @@ export function IntakePage() {
             />
           </div>
 
-          {wasteStream === 'wet' && (
+          {wasteStream === 'wet' && demoMode && slot1?.source !== 'real_device' && (
             <div className="rounded-xl border border-[#8FA68C] bg-[#A9BBA3]/25 p-3 space-y-2.5">
               <div className="text-xs font-bold text-[#1F3D2F]">
                 Real-World Contamination Test (Working Model Story)

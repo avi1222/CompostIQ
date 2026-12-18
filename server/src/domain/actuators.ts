@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { evaluateActuatorCommand, type ActuatorType, type InterlockResult } from './interlocks.js';
+import { queueDeviceCommand } from './hardware.js';
 import { twinEvents } from './simulation.js';
 import type { SettingsRow, SlotRow, UnitRow } from '../types.js';
 
@@ -19,6 +20,8 @@ export interface ExecuteActuatorInput {
 
 export interface ExecuteActuatorOutcome extends InterlockResult {
   httpStatus: number;
+  commandId?: string;
+  commandLifecycle?: string;
   beforeMoisturePct?: number;
   afterMoisturePct?: number;
   afterTempC?: number;
@@ -207,9 +210,54 @@ export function executeActuatorAction(db: DatabaseSync, input: ExecuteActuatorIn
   }
 
   const beforeMoisture = slot.moisture_pct;
+  const cmdRow = queueDeviceCommand(db, {
+    unitId: input.unitId,
+    slotNumber: input.slotNumber,
+    commandType: input.type,
+    payload: { durationSec, amount: input.amount },
+    requestedBy: input.actorName,
+    requestedRole: input.actorRole,
+    automated: Boolean(input.automated),
+    nowMs,
+  });
+
+  // If this slot is driven by real ESP32 hardware, leave command in 'queued' for HTTP polling
+  if (slot.source === 'real_device') {
+    db.prepare(`
+      INSERT INTO processing_events (unit_id, slot_number, batch_id, event_type, actor_name, actor_role, status, details_json, source, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, 'SCHEDULED', ?, 'real_device', ?)
+    `).run(
+      input.unitId,
+      input.slotNumber,
+      slot.active_batch_id,
+      input.type,
+      input.actorName,
+      input.actorRole,
+      JSON.stringify({ commandId: cmdRow.id, durationSec, amount: input.amount, automated: Boolean(input.automated), lifecycle: 'queued' }),
+      nowIso
+    );
+    twinEvents.emit(`unit:${input.unitId}`, { type: 'actuator', unitId: input.unitId, commandId: cmdRow.id });
+    return {
+      allowed: true,
+      status: 'EXECUTED',
+      reason: `${input.type} queued for ESP32-S3 (${cmdRow.id}). Device will poll and ack.`,
+      httpStatus: 202,
+      commandId: cmdRow.id,
+      commandLifecycle: 'queued',
+    };
+  }
+
+  // Simulated slot: transition command virtually through queued -> delivered -> acked -> executed
+  db.prepare(`
+    UPDATE device_commands
+    SET status = 'executed', delivered_at = ?, acked_at = ?, completed_at = ?, result_json = ?
+    WHERE id = ?
+  `).run(nowIso, nowIso, nowIso, JSON.stringify({ virtualExecution: true }), cmdRow.id);
+
   let afterMoisture = beforeMoisture;
   let afterTemp = slot.temp_c;
   const details: Record<string, unknown> = {
+    commandId: cmdRow.id,
     durationSec,
     automated: Boolean(input.automated),
     ruleId: input.ruleId,
@@ -317,6 +365,8 @@ export function executeActuatorAction(db: DatabaseSync, input: ExecuteActuatorIn
   return {
     ...evaluation,
     httpStatus: 200,
+    commandId: cmdRow.id,
+    commandLifecycle: 'executed',
     beforeMoisturePct: beforeMoisture,
     afterMoisturePct: afterMoisture,
     afterTempC: afterTemp,

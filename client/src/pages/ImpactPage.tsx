@@ -25,6 +25,7 @@ interface ImpactResponse {
     co2_resp_ratio: number;
     rejects_ratio: number;
     co2e_saved_per_kg_waste: number;
+    co2e_source_note?: string;
     prelock_fill_pct: number;
     min_harvest_age_days: number;
     min_harvest_maturity_pct: number;
@@ -116,13 +117,18 @@ export function ImpactPage() {
         <div className="surface-card p-4">
           <div className="flex items-center justify-between text-xs font-semibold text-[#5A4632]">
             <span>Landfill Methane Avoided</span>
-            <EstimateBadge />
+            <span className="inline-flex items-center gap-1">
+              <EstimateBadge />
+              <span className="rounded-full border border-[#B07A3E] bg-[#B07A3E]/15 px-2 py-0.5 text-[10px] font-bold text-[#5A4632]">
+                Assumption
+              </span>
+            </span>
           </div>
           <div className="mt-1 font-display text-2xl font-bold text-[#1F3D2F]">
             {data.estimatedCo2eSavedKg.toFixed(1)} kg CO₂e
           </div>
           <div className="text-[11px] text-[#5A4632]">
-            Factor: {form.co2e_saved_per_kg_waste} kg CO₂e / kg organic waste
+            Factor: {form.co2e_saved_per_kg_waste} kg CO₂e / kg · {form.co2e_source_note || 'IPCC / EPA diversion assumption'}
           </div>
         </div>
       </div>
@@ -206,13 +212,23 @@ export function ImpactPage() {
                 />
               </label>
               <label className="font-semibold text-[#5A4632]">
-                CO₂e Saved / kg Waste
+                CO₂e Factor (Assumption)
                 <input
                   type="number"
                   step={0.05}
                   disabled={!canEditSettings}
                   value={form.co2e_saved_per_kg_waste}
                   onChange={(e) => setForm({ ...form, co2e_saved_per_kg_waste: Number(e.target.value) })}
+                  className="mt-1 w-full rounded-lg border border-[#8FA68C] bg-[#EFEBDD] px-2.5 py-1.5 text-[#1F3D2F]"
+                />
+              </label>
+              <label className="col-span-2 font-semibold text-[#5A4632]">
+                CO₂e Assumption Source Note
+                <input
+                  type="text"
+                  disabled={!canEditSettings}
+                  value={form.co2e_source_note ?? 'IPCC / EPA organic waste landfill methane diversion assumption'}
+                  onChange={(e) => setForm({ ...form, co2e_source_note: e.target.value })}
                   className="mt-1 w-full rounded-lg border border-[#8FA68C] bg-[#EFEBDD] px-2.5 py-1.5 text-[#1F3D2F]"
                 />
               </label>

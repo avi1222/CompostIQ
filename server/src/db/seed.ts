@@ -1,5 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { hashPassword } from '../auth/password.js';
+import { provisionDeviceKey } from '../auth/deviceKeys.js';
+import { DEFAULT_DEVICE_CONFIG } from '../domain/hardware.js';
 import {
   DEFAULT_AUTOPILOT_RULES,
   PLATFORM_CONFIG_ID,
@@ -17,6 +19,11 @@ function isoDaysAgo(base: Date, daysAgo: number): string {
 
 export function clearAllData(db: DatabaseSync): void {
   db.exec(`
+    DELETE FROM bringup_checks;
+    DELETE FROM device_configs;
+    DELETE FROM device_commands;
+    DELETE FROM device_keys;
+    DELETE FROM sensor_readings_hourly;
     DELETE FROM platform_reports;
     DELETE FROM autopilot_runs;
     DELETE FROM autopilot_pauses;
@@ -704,4 +711,11 @@ export function seedDatabase(db: DatabaseSync, options?: { force?: boolean }): v
 
   generateDailyHealthDigest(db, now.getTime());
   generateWeeklyImpactReport(db, now.getTime());
+
+  // 13. Hashed Per-Device API Keys & Remote Configs
+  provisionDeviceKey(db, 'CIQ-UNIT-01', 'Shanti Niketan ESP32-S3 Primary', 'Seed Provisioner', 'ciq-dev-shanti-01');
+  provisionDeviceKey(db, 'CIQ-UNIT-02', 'Greenview ESP32-S3 Primary', 'Seed Provisioner', 'ciq-dev-greenview-02');
+  const insertCfg = db.prepare('INSERT OR IGNORE INTO device_configs (unit_id, config_json, updated_at) VALUES (?, ?, ?)');
+  insertCfg.run('CIQ-UNIT-01', JSON.stringify(DEFAULT_DEVICE_CONFIG), nowIso);
+  insertCfg.run('CIQ-UNIT-02', JSON.stringify(DEFAULT_DEVICE_CONFIG), nowIso);
 }

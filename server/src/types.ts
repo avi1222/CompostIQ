@@ -64,6 +64,46 @@ export interface UnitRow {
   emergency_stop_reason: string | null;
   emergency_stop_at: string | null;
   emergency_stop_by: string | null;
+  device_meta_json?: string | null;
+}
+
+export interface DeviceKeyRow {
+  id: string;
+  unit_id: string;
+  label: string;
+  key_prefix: string;
+  key_hash: string;
+  status: 'ACTIVE' | 'REVOKED';
+  created_by: string;
+  created_at: string;
+  revoked_at: string | null;
+  last_used_at: string | null;
+}
+
+export type DeviceCommandStatus =
+  | 'queued'
+  | 'delivered'
+  | 'acked'
+  | 'executed'
+  | 'failed'
+  | 'timed_out';
+
+export interface DeviceCommandRow {
+  id: string;
+  unit_id: string;
+  slot_number: number | null;
+  command_type: string;
+  payload_json: string;
+  status: DeviceCommandStatus;
+  requested_by: string;
+  requested_role: string;
+  automated: number;
+  created_at: string;
+  delivered_at: string | null;
+  acked_at: string | null;
+  completed_at: string | null;
+  expires_at: string;
+  result_json: string | null;
 }
 
 export type AutopilotMode = 'OFF' | 'ASSIST' | 'AUTO';
@@ -184,6 +224,7 @@ export interface SettingsRow {
   co2_resp_ratio: number;
   rejects_ratio: number;
   co2e_saved_per_kg_waste: number;
+  co2e_source_note?: string;
   stir_max_sec: number;
   stir_cooldown_min: number;
   water_max_sec: number;

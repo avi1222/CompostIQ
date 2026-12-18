@@ -7,6 +7,9 @@ import { evaluateHarvestLock } from './harvestLock.js';
 export const twinEvents = new EventEmitter();
 twinEvents.setMaxListeners(100);
 
+// Throttle simulated sensor_readings inserts to once every 30s per slot (live slot values still update every tick)
+const lastSimReadingPersistMs = new Map<string, number>();
+
 // Exact clockwise loop on Blueprint 2x4 grid:
 // Back row (row 0): (0,0)=Slot5, (0,1)=Slot6, (0,2)=Slot7, (0,3)=NULL
 // Front row (row 1): (1,0)=Slot4, (1,1)=Slot3, (1,2)=Slot2, (1,3)=Slot1 (IN)
@@ -252,10 +255,15 @@ export function stepSimulationTick(db: DatabaseSync, unitId: string): void {
       );
     }
 
-    db.prepare(`
-      INSERT INTO sensor_readings (unit_id, slot_number, batch_id, temp_c, moisture_pct, weight_kg, motor_current_a, source, recorded_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 'simulated', ?)
-    `).run(unitId, s.slot_number, s.active_batch_id, nextTemp, nextMoist, s.upper_weight_kg, s.motor_current_a, nextClockIso);
+    const persistKey = `${unitId}:${s.slot_number}`;
+    const lastPersist = lastSimReadingPersistMs.get(persistKey) ?? 0;
+    if (nowMs - lastPersist >= 30_000) {
+      lastSimReadingPersistMs.set(persistKey, nowMs);
+      db.prepare(`
+        INSERT INTO sensor_readings (unit_id, slot_number, batch_id, temp_c, moisture_pct, weight_kg, motor_current_a, source, recorded_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 'simulated', ?)
+      `).run(unitId, s.slot_number, s.active_batch_id, nextTemp, nextMoist, s.upper_weight_kg, s.motor_current_a, nextClockIso);
+    }
   }
 
   db.prepare('UPDATE units SET sim_clock_iso = ?, last_heartbeat_at = ? WHERE id = ?').run(
