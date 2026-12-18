@@ -10,7 +10,8 @@
     "start": "NODE_ENV=production node dist-server/index.js",
     "test": "node --import tsx --test server/tests/*.test.ts",
     "typecheck": "tsc --noEmit -p server/tsconfig.json && tsc --noEmit -p client/tsconfig.json",
-    "sim:device": "tsx scripts/sim-device.ts"
+    "sim:device": "tsx scripts/sim-device.ts",
+    "build:guide": "tsx scripts/build-guide.ts"
   },
   "dependencies": {
     "@types/bcryptjs": "^2.4.6",

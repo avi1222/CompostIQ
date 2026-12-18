@@ -16,6 +16,7 @@ import { PublicBatchPage } from './pages/PublicBatchPage';
 import { LoginPage } from './pages/LoginPage';
 import { AutopilotPage } from './pages/AutopilotPage';
 import { BringupPage } from './pages/BringupPage';
+import { GuidePage } from './pages/GuidePage';
 
 function ProtectedRoute({
   allowedRoles,
@@ -151,6 +152,14 @@ function AppRoutes() {
         element={
           <ProtectedRoute allowedRoles={['platform_admin']}>
             <PlatformAdminPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/guide"
+        element={
+          <ProtectedRoute allowedRoles={['society_admin', 'operator', 'resident', 'buyer', 'platform_admin']}>
+            <GuidePage />
           </ProtectedRoute>
         }
       />

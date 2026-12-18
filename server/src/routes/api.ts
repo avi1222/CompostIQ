@@ -1,5 +1,7 @@
 import express from 'express';
+import fs from 'node:fs';
 import os from 'node:os';
+import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import {
@@ -21,6 +23,7 @@ import {
 import { isDemoMode } from '../config.js';
 import { defaultAiEngine } from '../ai/engine.js';
 import { checkChatRateLimit, runRoleAwareChat } from '../ai/chatbot.js';
+import { getGuideSectionsForRole } from '../guide/content.js';
 import { evaluateHarvestLock } from '../domain/harvestLock.js';
 import { executeActuatorAction } from '../domain/actuators.js';
 import {
@@ -2406,6 +2409,26 @@ export function createApiRouter(db: DatabaseSync): express.Router {
       res.json(result);
     }
   );
+
+  // ---------------- GUIDEBOOK & PDF ----------------
+  router.get('/guide', authenticate, (req, res) => {
+    res.json({
+      role: req.user!.role,
+      sections: getGuideSectionsForRole(req.user!.role),
+      pdfAvailable: fs.existsSync(path.resolve(process.cwd(), 'docs', 'CompostIQ_Guidebook.pdf')),
+    });
+  });
+
+  router.get('/guide/pdf', authenticate, (_req, res) => {
+    const pdfPath = path.resolve(process.cwd(), 'docs', 'CompostIQ_Guidebook.pdf');
+    if (!fs.existsSync(pdfPath)) {
+      res.status(404).json({ error: 'Guidebook PDF has not been built yet. Run npm run build:guide.' });
+      return;
+    }
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', 'attachment; filename="CompostIQ_Guidebook.pdf"');
+    res.sendFile(pdfPath);
+  });
 
   return router;
 }

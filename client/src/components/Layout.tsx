@@ -4,6 +4,7 @@ import {
   Activity,
   AlertOctagon,
   BarChart3,
+  BookOpen,
   Bot,
   Building2,
   Cpu,
@@ -49,6 +50,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
     { to: '/iot', label: 'ESP32 / IoT', icon: Cpu, roles: ['society_admin', 'operator', 'platform_admin'] },
     { to: '/bringup', label: 'Bring-up', icon: Wrench, roles: ['society_admin', 'operator', 'platform_admin'] },
     { to: '/admin', label: 'Multi-Society', icon: Building2, roles: ['platform_admin'] },
+    { to: '/guide', label: 'Guide', icon: BookOpen, roles: ['society_admin', 'operator', 'resident', 'buyer', 'platform_admin'] },
   ].filter((item) => item.roles.includes(role));
 
   const canOperate = role === 'operator' || role === 'society_admin' || role === 'platform_admin';
