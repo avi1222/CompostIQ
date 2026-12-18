@@ -1,0 +1,41 @@
+import path from 'node:path';
+import { createDatabase } from './db/database.js';
+import { seedDatabase } from './db/seed.js';
+import { createApp } from './app.js';
+import { stepSimulationTick } from './domain/simulation.js';
+import type { UnitRow } from './types.js';
+
+const PORT = Number(process.env.PORT || 3001);
+const DB_PATH = process.env.DB_PATH || path.resolve(process.cwd(), 'data', 'compostiq.db');
+
+const db = createDatabase(DB_PATH);
+seedDatabase(db);
+
+const app = createApp(db, { serveClient: true });
+
+// Background simulation loop (respects per-unit sim_paused and per-slot real_device override)
+const simTimer = setInterval(() => {
+  try {
+    const units = db.prepare('SELECT id FROM units').all() as Array<Pick<UnitRow, 'id'>>;
+    for (const u of units) {
+      stepSimulationTick(db, u.id);
+    }
+  } catch (err) {
+    console.error('[sim loop error]', err);
+  }
+}, 3000);
+
+const server = app.listen(PORT, () => {
+  console.log(`CompostIQ Virtual Twin server listening on http://localhost:${PORT}`);
+});
+
+function shutdown() {
+  clearInterval(simTimer);
+  server.close(() => {
+    db.close();
+    process.exit(0);
+  });
+}
+
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);

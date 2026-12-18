@@ -1,0 +1,106 @@
+@import "tailwindcss";
+
+:root {
+  --bg-cream: #EFEBDD;
+  --ink-forest: #1F3D2F;
+  --sage-light: #A9BBA3;
+  --sage-mid: #8FA68C;
+  --brown-compost: #5A4632;
+  --amber-caution: #B07A3E;
+  --terracotta-alert: #A4543A;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background-color: #EFEBDD;
+  color: #1F3D2F;
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+h1, h2, h3, h4, .font-display {
+  font-family: 'Poppins', -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+/* Custom utility tokens locked strictly to CompostIQ palette */
+.surface-card {
+  background-color: rgba(239, 235, 221, 0.92);
+  border: 1px solid #8FA68C;
+  border-radius: 14px;
+}
+
+.surface-sage {
+  background-color: rgba(169, 187, 163, 0.35);
+  border: 1px solid #8FA68C;
+  border-radius: 14px;
+}
+
+.btn-forest {
+  background-color: #1F3D2F;
+  color: #EFEBDD;
+  border: 1px solid #1F3D2F;
+  border-radius: 10px;
+  font-weight: 600;
+  transition: opacity 0.15s ease, transform 0.12s ease;
+}
+.btn-forest:hover:not(:disabled) {
+  opacity: 0.92;
+}
+.btn-forest:active:not(:disabled) {
+  transform: translateY(1px);
+}
+.btn-forest:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.btn-sage {
+  background-color: #A9BBA3;
+  color: #1F3D2F;
+  border: 1px solid #8FA68C;
+  border-radius: 10px;
+  font-weight: 600;
+  transition: background-color 0.15s ease;
+}
+.btn-sage:hover:not(:disabled) {
+  background-color: #8FA68C;
+}
+.btn-sage:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.btn-terracotta {
+  background-color: #A4543A;
+  color: #EFEBDD;
+  border: 1px solid #A4543A;
+  border-radius: 10px;
+  font-weight: 600;
+}
+.btn-terracotta:hover:not(:disabled) {
+  opacity: 0.92;
+}
+.btn-terracotta:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* Smooth 2x4 sliding puzzle tile transitions */
+.puzzle-tile {
+  transition: left 480ms cubic-bezier(0.22, 1, 0.36, 1),
+              top 480ms cubic-bezier(0.22, 1, 0.36, 1),
+              border-color 200ms ease,
+              box-shadow 200ms ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .puzzle-tile {
+    transition: none;
+  }
+}

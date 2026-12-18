@@ -1,0 +1,39 @@
+{
+  "name": "compostiq-virtual-twin",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "CompostIQ Virtual Twin — AI-Powered IoT Smart Dustbin & Decentralized Organic Waste-to-Compost Platform (Quasar 5.0 PS02)",
+  "scripts": {
+    "dev": "concurrently -n API,WEB -c green,cyan \"tsx watch server/src/index.ts\" \"vite --config client/vite.config.ts\"",
+    "build": "vite build --config client/vite.config.ts && tsc -p server/tsconfig.json",
+    "start": "NODE_ENV=production node dist-server/index.js",
+    "test": "node --import tsx --test server/tests/*.test.ts",
+    "typecheck": "tsc --noEmit -p server/tsconfig.json && tsc --noEmit -p client/tsconfig.json"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "express": "^5.1.0",
+    "lucide-react": "^0.511.0",
+    "qrcode.react": "^4.2.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "react-router-dom": "^7.6.0",
+    "recharts": "^2.15.3",
+    "zod": "^3.25.23"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1.7",
+    "@types/cors": "^2.8.17",
+    "@types/express": "^5.0.2",
+    "@types/node": "^22.15.18",
+    "@types/react": "^19.1.4",
+    "@types/react-dom": "^19.1.4",
+    "@vitejs/plugin-react": "^4.4.1",
+    "concurrently": "^9.1.2",
+    "tailwindcss": "^4.1.7",
+    "tsx": "^4.19.4",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5"
+  }
+}
