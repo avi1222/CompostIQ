@@ -30,7 +30,7 @@ const ROLE_META: Record<UserRole, { label: string; short: string }> = {
 };
 
 export function Layout({ children }: { children: React.ReactNode }) {
-  const { user, logout, changePassword, activeUnitId } = useAuth();
+  const { user, demoMode, logout, changePassword, activeUnitId } = useAuth();
   const location = useLocation();
   const navigate = useNavigate();
   const [pwOpen, setPwOpen] = useState(false);
@@ -177,6 +177,16 @@ export function Layout({ children }: { children: React.ReactNode }) {
           </div>
         </div>
       </header>
+
+      {/* Ephemeral-disk Demo Notice */}
+      {demoMode && (
+        <div
+          data-testid="demo-reset-banner"
+          className="border-b border-[#8FA68C] bg-[#A9BBA3]/35 px-4 py-1.5 text-center text-[11px] font-semibold text-[#1F3D2F]"
+        >
+          Demo Mode · Sample data resets on server restart (use Local Hardware Mode on your laptop for physical ESP32 testing).
+        </div>
+      )}
 
       {/* Main Content */}
       <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-5">{children}</main>

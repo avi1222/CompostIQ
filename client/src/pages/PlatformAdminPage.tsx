@@ -292,15 +292,37 @@ export function PlatformAdminPage() {
             </button>
           </div>
           <div className="space-y-2 max-h-64 overflow-auto pr-1">
-            {reports.slice(0, 6).map((r) => (
-              <div key={r.id} className="rounded-xl border border-[#8FA68C] bg-[#A9BBA3]/15 p-3 text-xs space-y-1">
-                <div className="flex items-center justify-between">
-                  <span className="font-bold text-[#1F3D2F]">{r.report_type}</span>
-                  <span className="text-[10px] text-[#5A4632]">{new Date(r.created_at).toLocaleString()}</span>
+            {reports.slice(0, 6).map((r) => {
+              let summary: Record<string, unknown> = {};
+              try {
+                summary = JSON.parse(r.summary_json) as Record<string, unknown>;
+              } catch {
+                summary = {};
+              }
+              return (
+                <div key={r.id} className="rounded-xl border border-[#8FA68C] bg-[#A9BBA3]/15 p-3 text-xs space-y-1">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-[#1F3D2F]">
+                      {r.report_type === 'DAILY_DIGEST' ? 'Daily Health Digest' : 'Weekly Impact Report'}
+                    </span>
+                    <span className="text-[10px] text-[#5A4632]">{new Date(r.created_at).toLocaleString()}</span>
+                  </div>
+                  {r.report_type === 'DAILY_DIGEST' ? (
+                    <div className="text-[11px] text-[#5A4632]">
+                      Societies: <strong>{String(summary.societyCount ?? 0)}</strong> · Units Online:{' '}
+                      <strong>{String(summary.onlineUnits ?? 0)}/{String(summary.unitCount ?? 0)}</strong> · Open Alerts:{' '}
+                      <strong>{String(summary.openAlertsCount ?? 0)}</strong>
+                    </div>
+                  ) : (
+                    <div className="text-[11px] text-[#5A4632]">
+                      Total Waste: <strong>{String(summary.totalWasteProcessedKg ?? 0)} kg</strong> · Harvested:{' '}
+                      <strong>{String(summary.totalHarvestedCompostKg ?? 0)} kg</strong> · Est. CO₂e Avoided:{' '}
+                      <strong>{String(summary.totalEstimatedCo2eSavedKg ?? 0)} kg</strong>
+                    </div>
+                  )}
                 </div>
-                <div className="text-[11px] text-[#5A4632] break-all">{r.summary_json}</div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       </div>
