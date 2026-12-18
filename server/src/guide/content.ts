@@ -74,7 +74,7 @@ export const GUIDE_SECTIONS: GuideSection[] = [
     screenshotKey: 'admin',
     summary: 'Manage multiple societies, onboard new societies/units, review daily/weekly digests, and trigger global E-Stop.',
     bodyMarkdown: `As **Platform Admin**, your command center is **Multi-Society Overview (\`/admin\`)**:
-- **Onboarding Wizard:** Provision a new housing society, settings, composting unit, 7 slots, 4 curing drawers, Autopilot config, and initial Society Admin account in one step.
+- **Onboarding Wizard:** Provision a new housing society, settings, composting unit, 7 slots, 7 curing drawers, Autopilot config, and initial Society Admin account in one step.
 - **Automated Digests & Reports:** Generate and inspect cross-society Daily Health Digests (stale device alerts, open alerts) and Weekly Impact Reports.
 - **Global Controls:** Toggle platform-wide Autopilot, engage Global Emergency Stop across all societies, and reset passwords for any user.`,
   },

@@ -2305,7 +2305,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
       `).run(unitId, societyId, d.unitName ?? `${d.name} Unit 01`, placeholderKey, nowIso, nowIso);
 
       const drawerIds: string[] = [];
-      for (let i = 1; i <= 4; i++) {
+      for (let i = 1; i <= 7; i++) {
         const drwId = `${unitId}-DRW-${i}`;
         drawerIds.push(drwId);
         db.prepare('INSERT INTO drawers (id, unit_id, drawer_code, capacity_kg) VALUES (?, ?, ?, 10.0)').run(
@@ -2329,7 +2329,7 @@ export function createApiRouter(db: DatabaseSync): express.Router {
         db.prepare(`
           INSERT INTO slots (id, unit_id, slot_number, grid_row, grid_col, day_in_cycle, sieve_open, upper_weight_kg, lower_drawer_id, source, last_reading_at, temp_c, moisture_pct)
           VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 'simulated', ?, 31.0, 54.0)
-        `).run(`${unitId}-S${s}`, unitId, s, coord.row, coord.col, s, s >= 6 ? 1 : 0, drawerIds[0], nowIso);
+        `).run(`${unitId}-S${s}`, unitId, s, coord.row, coord.col, s, s >= 6 ? 1 : 0, drawerIds[s - 1], nowIso);
       }
 
       db.prepare(`

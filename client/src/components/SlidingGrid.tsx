@@ -362,7 +362,7 @@ export function SlidingGrid({
                 Age-Gated Harvest Lock (85% Pre-Lock + ≥21d + Inspected)
               </span>
             </div>
-            <div className="mt-2 grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <div className="mt-2 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
               {drawers.map((d) => (
                 <div key={d.id} className="rounded-lg border border-[#8FA68C] bg-[#EFEBDD] p-2.5 text-xs">
                   <div className="flex items-center justify-between font-bold text-[#1F3D2F]">

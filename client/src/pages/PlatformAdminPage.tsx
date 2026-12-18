@@ -87,7 +87,7 @@ export function PlatformAdminPage() {
     setCity('');
     setAdminEmail('');
     setAdminPassword('');
-    setMsg(`Onboarded ${res.societyId} with unit ${res.unitId} (7 slots, 4 drawers, Autopilot initialized).`);
+    setMsg(`Onboarded ${res.societyId} with unit ${res.unitId} (7 slots, 7 drawers, Autopilot initialized).`);
     await load();
   }
 
@@ -277,7 +277,7 @@ export function PlatformAdminPage() {
             </label>
           </div>
           <button type="submit" className="btn-forest w-full py-2 text-xs">
-            Provision Society + Unit + 7 Slots + 4 Drawers
+            Provision Society + Unit + 7 Slots + 7 Drawers
           </button>
         </form>
 

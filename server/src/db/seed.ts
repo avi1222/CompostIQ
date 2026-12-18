@@ -225,17 +225,24 @@ export function seedDatabase(db: DatabaseSync, options?: { force?: boolean }): v
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
 
-  // Shanti Niketan drawers:
+  // Shanti Niketan drawers (7 curing drawers, one per compartment):
   // DRW-3 is 92% full (pre-locked at >=85%), age 23 days, Ready for Harvest (awaiting inspection + approval + unlock!)
   insertDrawer.run('DRW-SN-3', 'CIQ-UNIT-01', 'DRW-3', 10.0, 9.2, 92, 1, 16, 'CIQ-261124-D3', 0, isoDaysAgo(now, 16));
   // DRW-2 is 64% full, 14 days old, still Curing (locked)
   insertDrawer.run('DRW-SN-2', 'CIQ-UNIT-01', 'DRW-2', 10.0, 6.4, 64, 0, 7, 'CIQ-261203-D2', 0, isoDaysAgo(now, 1));
-  // DRW-1 was recently harvested and is now empty/ready for new curing cycle
+  // DRW-1 was recently harvested and is now collecting new sifted compost
   insertDrawer.run('DRW-SN-1', 'CIQ-UNIT-01', 'DRW-1', 10.0, 2.1, 21, 0, 2, 'CIQ-261215-D1', 0, isoHoursAgo(now, 4));
+  // DRW-4..DRW-7 ready for upcoming compartment drops
+  for (let d = 4; d <= 7; d++) {
+    insertDrawer.run(`DRW-SN-${d}`, 'CIQ-UNIT-01', `DRW-${d}`, 10.0, 0, 0, 0, 0, null, 0, null);
+  }
 
-  // Greenview drawers
+  // Greenview drawers (7 curing drawers, one per compartment)
   insertDrawer.run('DRW-GV-1', 'CIQ-UNIT-02', 'DRW-1', 10.0, 5.2, 52, 0, 9, 'CIQ-261201-G1', 0, isoDaysAgo(now, 2));
   insertDrawer.run('DRW-GV-2', 'CIQ-UNIT-02', 'DRW-2', 10.0, 8.8, 88, 1, 18, 'CIQ-261120-G2', 0, isoDaysAgo(now, 18));
+  for (let d = 3; d <= 7; d++) {
+    insertDrawer.run(`DRW-GV-${d}`, 'CIQ-UNIT-02', `DRW-${d}`, 10.0, 0, 0, 0, 0, null, 0, null);
+  }
 
   // 6. Batches
   const insertBatch = db.prepare(`
