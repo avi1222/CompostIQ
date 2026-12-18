@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { getLandingRoute, useAuth } from '../context/AuthContext';
 import type { UserRole } from '../api/client';
+import { ChatWidget } from './ChatWidget';
 
 const ROLE_META: Record<UserRole, { label: string; short: string }> = {
   society_admin: { label: 'Society Admin', short: 'Admin' },
@@ -177,6 +178,8 @@ export function Layout({ children }: { children: React.ReactNode }) {
 
       {/* Main Content */}
       <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-5">{children}</main>
+
+      <ChatWidget />
 
       {/* Mobile Bottom Navigation */}
       <nav

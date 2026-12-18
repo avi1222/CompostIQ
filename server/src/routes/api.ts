@@ -20,6 +20,7 @@ import {
 } from '../auth/deviceKeys.js';
 import { isDemoMode } from '../config.js';
 import { defaultAiEngine } from '../ai/engine.js';
+import { checkChatRateLimit, runRoleAwareChat } from '../ai/chatbot.js';
 import { evaluateHarvestLock } from '../domain/harvestLock.js';
 import { executeActuatorAction } from '../domain/actuators.js';
 import {
@@ -2375,6 +2376,34 @@ export function createApiRouter(db: DatabaseSync): express.Router {
       const daily = generateDailyHealthDigest(db);
       const weekly = generateWeeklyImpactReport(db);
       res.status(201).json({ daily, weekly });
+    }
+  );
+
+  router.post(
+    '/chat',
+    authenticate,
+    async (req, res) => {
+      const limit = checkChatRateLimit(req.user!.id);
+      if (!limit.allowed) {
+        res.setHeader('Retry-After', String(limit.retryAfterSec));
+        res.status(429).json({
+          error: `Chat rate limit exceeded. Please wait ${limit.retryAfterSec}s.`,
+        });
+        return;
+      }
+
+      const schema = z.object({
+        message: z.string().trim().min(1).max(1000),
+        unitId: z.string().max(60).optional(),
+      });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid chat message' });
+        return;
+      }
+
+      const result = await runRoleAwareChat(db, req.user!, parsed.data);
+      res.json(result);
     }
   );
 
