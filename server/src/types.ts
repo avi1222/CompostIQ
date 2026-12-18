@@ -60,6 +60,59 @@ export interface UnitRow {
   sim_paused: number;
   sim_speed: number;
   sim_clock_iso: string;
+  emergency_stop: number;
+  emergency_stop_reason: string | null;
+  emergency_stop_at: string | null;
+  emergency_stop_by: string | null;
+}
+
+export type AutopilotMode = 'OFF' | 'ASSIST' | 'AUTO';
+
+export type AutopilotRuleId =
+  | 'midnight_shift'
+  | 'stir_schedule'
+  | 'moisture_control'
+  | 'neem_mist'
+  | 'sieve_control'
+  | 'curing_drawer'
+  | 'anomaly_handling'
+  | 'marketplace_automation'
+  | 'platform_admin_automation';
+
+export interface AutopilotRulesConfig {
+  midnight_shift: { enabled: boolean; requireDoorClosed: boolean };
+  stir_schedule: { enabled: boolean; youngIntervalHours: number; midIntervalHours: number; lateIntervalHours: number; durationSec: number };
+  moisture_control: { enabled: boolean; dryThresholdPct: number; wetThresholdPct: number; defaultWaterMl: number; defaultDryLeafG: number };
+  neem_mist: { enabled: boolean; youngIntervalHours: number; lateIntervalHours: number; lowTankAlertPct: number };
+  sieve_control: { enabled: boolean; sweepReminderDay: number };
+  curing_drawer: { enabled: boolean };
+  anomaly_handling: { enabled: boolean; overheatC: number; staleMinutes: number };
+  marketplace_automation: { enabled: boolean; autoDraftOnHarvest: boolean; autoProgressOrders: boolean };
+  platform_admin_automation: { enabled: boolean; staleDeviceAlertMinutes: number };
+}
+
+export interface AutopilotConfigRow {
+  unit_id: string;
+  mode: AutopilotMode;
+  enabled: number;
+  manual_pause_minutes: number;
+  rules_json: string;
+  updated_at: string;
+}
+
+export interface AutopilotRunRow {
+  id: number;
+  unit_id: string;
+  slot_number: number | null;
+  rule_id: string;
+  mode: string;
+  dry_run: number;
+  status: string;
+  inputs_json: string;
+  action_json: string;
+  result_json: string;
+  created_at: string;
+  resolved_at: string | null;
 }
 
 export interface SlotRow {

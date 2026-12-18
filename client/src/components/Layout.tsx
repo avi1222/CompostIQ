@@ -2,7 +2,9 @@ import React, { useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   Activity,
+  AlertOctagon,
   BarChart3,
+  Bot,
   Building2,
   Cpu,
   KeyRound,
@@ -41,9 +43,24 @@ export function Layout({ children }: { children: React.ReactNode }) {
     { to: '/batches', label: 'Batches', icon: Layers, roles: ['society_admin', 'operator', 'resident', 'platform_admin'] },
     { to: '/marketplace', label: 'Marketplace', icon: ShoppingBag, roles: ['society_admin', 'operator', 'buyer', 'platform_admin'] },
     { to: '/impact', label: 'Impact', icon: BarChart3, roles: ['society_admin', 'operator', 'resident', 'platform_admin'] },
+    { to: '/autopilot', label: 'Autopilot', icon: Bot, roles: ['society_admin', 'operator', 'platform_admin'] },
     { to: '/iot', label: 'ESP32 / IoT', icon: Cpu, roles: ['society_admin', 'operator', 'platform_admin'] },
     { to: '/admin', label: 'Multi-Society', icon: Building2, roles: ['platform_admin'] },
   ].filter((item) => item.roles.includes(role));
+
+  const canOperate = role === 'operator' || role === 'society_admin' || role === 'platform_admin';
+
+  async function triggerQuickEmergencyStop() {
+    const endpoint =
+      role === 'platform_admin' ? '/api/platform/emergency-stop' : `/api/units/${activeUnitId}/emergency-stop`;
+    await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ active: true, reason: 'Header Emergency Stop engaged' }),
+    });
+    window.dispatchEvent(new CustomEvent('ciq-estop-changed'));
+  }
 
   async function handleLogout() {
     await logout();
@@ -109,8 +126,20 @@ export function Layout({ children }: { children: React.ReactNode }) {
             })}
           </nav>
 
-          {/* Authenticated User Pill + Password + Logout */}
+          {/* Authenticated User Pill + E-Stop + Password + Logout */}
           <div className="flex items-center gap-2">
+            {canOperate && (
+              <button
+                type="button"
+                onClick={triggerQuickEmergencyStop}
+                data-testid="header-estop-btn"
+                className="btn-terracotta flex items-center gap-1 px-2.5 py-1 text-xs"
+                title="Emergency Stop all actuators and automation"
+              >
+                <AlertOctagon className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">E-Stop</span>
+              </button>
+            )}
             {user && (
               <div className="flex items-center gap-1.5 rounded-lg border border-[#8FA68C] bg-[#A9BBA3]/30 px-2.5 py-1 text-xs">
                 <span className="font-bold text-[#1F3D2F]">{user.name}</span>

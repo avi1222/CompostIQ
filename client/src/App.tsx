@@ -14,6 +14,7 @@ import { IotPage } from './pages/IotPage';
 import { PlatformAdminPage } from './pages/PlatformAdminPage';
 import { PublicBatchPage } from './pages/PublicBatchPage';
 import { LoginPage } from './pages/LoginPage';
+import { AutopilotPage } from './pages/AutopilotPage';
 
 function ProtectedRoute({
   allowedRoles,
@@ -125,6 +126,14 @@ function AppRoutes() {
         element={
           <ProtectedRoute allowedRoles={['society_admin', 'operator', 'platform_admin']}>
             <IotPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/autopilot"
+        element={
+          <ProtectedRoute allowedRoles={['society_admin', 'operator', 'platform_admin']}>
+            <AutopilotPage />
           </ProtectedRoute>
         }
       />

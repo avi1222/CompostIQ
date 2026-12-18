@@ -13,10 +13,24 @@ import { hashPassword, verifyPassword } from '../auth/password.js';
 import { isDemoMode } from '../config.js';
 import { defaultAiEngine } from '../ai/engine.js';
 import { evaluateHarvestLock } from '../domain/harvestLock.js';
-import { evaluateActuatorCommand, type ActuatorType } from '../domain/interlocks.js';
+import { executeActuatorAction } from '../domain/actuators.js';
+import {
+  DEFAULT_AUTOPILOT_RULES,
+  autoDraftListingForBatch,
+  confirmAutopilotRun,
+  dismissAutopilotRun,
+  evaluateUnitAutopilot,
+  generateDailyHealthDigest,
+  generateWeeklyImpactReport,
+  getPlatformAutopilotEnabled,
+  getUnitAutopilotConfig,
+  setPlatformAutopilotEnabled,
+  updateUnitAutopilotConfig,
+} from '../domain/autopilot.js';
 import { injectFault, performDailyShift, twinEvents } from '../domain/simulation.js';
 import { seedDatabase } from '../db/seed.js';
 import type {
+  AutopilotRunRow,
   BatchRow,
   DrawerRow,
   FaultCode,
@@ -120,14 +134,24 @@ export function buildUnitSnapshot(db: DatabaseSync, unitId: string) {
   );
 
   const { device_key: _redactedKey, ...safeUnit } = unit;
+  const autopilotConfig = getUnitAutopilotConfig(db, unit.id);
+  const platformAutopilotEnabled = getPlatformAutopilotEnabled(db);
+  const nowIso = new Date().toISOString();
+  const activePauses = db
+    .prepare('SELECT slot_number, actuator_type, paused_until, reason FROM autopilot_pauses WHERE unit_id = ? AND paused_until > ?')
+    .all(unit.id, nowIso);
 
   return {
     unit: {
       ...safeUnit,
       doorOpen: unit.door_open === 1,
+      emergencyStop: unit.emergency_stop === 1,
       simPaused: unit.sim_paused === 1,
       connectivityStatus: lastHeartbeatAgeMin > 15 ? 'STALE' : 'ONLINE',
       lastHeartbeatAgeMin,
+      autopilotMode: autopilotConfig.mode,
+      autopilotEnabled: autopilotConfig.enabled && platformAutopilotEnabled,
+      activeAutopilotPauses: activePauses,
     },
     society: {
       ...society,
@@ -561,225 +585,23 @@ export function createApiRouter(db: DatabaseSync): express.Router {
         return;
       }
       const d = parsed.data;
-      const slot = db
-        .prepare('SELECT * FROM slots WHERE unit_id = ? AND slot_number = ?')
-        .get(unitId, d.slotNumber) as SlotRow | undefined;
-      if (!slot) {
-        res.status(404).json({ error: 'Slot not found' });
-        return;
-      }
-
-      const nowIso = new Date().toISOString();
-
-      // Special operator sweep of Day 6-7 sieve rejects into Front Dry Bay
-      if (d.type === 'SWEEP_REJECTS') {
-        if (unit.door_open === 0) {
-          // Operator opens top hatch or sweeps trapped plastic into Dry Bay
-        }
-        const sweptKg = slot.trapped_rejects_kg;
-        db.prepare('UPDATE units SET dry_bay_weight_kg = ROUND(dry_bay_weight_kg + ?, 2) WHERE id = ?').run(
-          sweptKg,
-          unitId
-        );
-        db.prepare("UPDATE slots SET trapped_rejects_kg = 0, trapped_rejects_desc = NULL WHERE id = ?").run(slot.id);
-        db.prepare("UPDATE alerts SET resolved = 1 WHERE unit_id = ? AND slot_number = ? AND code = 'SIEVE_SWEEP_DUE'").run(
-          unitId,
-          d.slotNumber
-        );
-        db.prepare(`
-          INSERT INTO processing_events (unit_id, slot_number, batch_id, event_type, actor_name, actor_role, status, details_json, source, created_at)
-          VALUES (?, ?, ?, 'SIEVE_REJECTS_SWEPT', ?, ?, 'EXECUTED', ?, 'simulated', ?)
-        `).run(unitId, d.slotNumber, slot.active_batch_id, req.user!.name, req.user!.role, JSON.stringify({ sweptKg }), nowIso);
-        twinEvents.emit(`unit:${unitId}`, { type: 'actuator', unitId });
-        res.json({ status: 'EXECUTED', reason: `Swept ${sweptKg.toFixed(2)} kg trapped rejects into Front Dry Waste Bay.` });
-        return;
-      }
-
-      const settings = db.prepare('SELECT * FROM settings WHERE society_id = ?').get(unit.society_id) as unknown as SettingsRow;
-
-      const lastRunRow = db
-        .prepare(
-          "SELECT created_at FROM processing_events WHERE unit_id = ? AND slot_number = ? AND event_type = ? AND status = 'EXECUTED' ORDER BY id DESC LIMIT 1"
-        )
-        .get(unitId, d.slotNumber, d.type) as { created_at: string } | undefined;
-
-      const since24hIso = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
-      const waterEvents = db
-        .prepare(
-          "SELECT details_json FROM processing_events WHERE unit_id = ? AND event_type = 'WATER_SPRAY' AND status = 'EXECUTED' AND created_at >= ?"
-        )
-        .all(unitId, since24hIso) as Array<{ details_json: string }>;
-
-      const waterUsedLast24hMl = waterEvents.reduce((acc, ev) => {
-        try {
-          const parsedDetails = JSON.parse(ev.details_json) as { amountMl?: number };
-          return acc + (parsedDetails.amountMl ?? 0);
-        } catch {
-          return acc;
-        }
-      }, 0);
-
-      const evaluation = evaluateActuatorCommand(
-        {
-          type: d.type as ActuatorType,
-          durationSec: d.durationSec,
-          amount: d.amount,
-          simulatedMotorCurrentA: d.simulatedMotorCurrentA,
-        },
-        {
-          unit,
-          slot,
-          settings,
-          lastRunAtIso: lastRunRow?.created_at ?? null,
-          waterUsedLast24hMl,
-        }
-      );
-
-      if (!evaluation.allowed) {
-        db.prepare(`
-          INSERT INTO processing_events (unit_id, slot_number, batch_id, event_type, actor_name, actor_role, status, details_json, source, created_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `).run(
-          unitId,
-          d.slotNumber,
-          slot.active_batch_id,
-          d.type,
-          req.user!.name,
-          req.user!.role,
-          evaluation.status,
-          JSON.stringify({ interlockCode: evaluation.interlockCode, reason: evaluation.reason }),
-          slot.source,
-          nowIso
-        );
-
-        if (evaluation.status === 'AUTO_REVERSED') {
-          db.prepare(`
-            INSERT INTO alerts (unit_id, slot_number, batch_id, severity, code, title, reason, recommendation, supporting_data_json, resolved, created_at)
-            VALUES (?, ?, ?, 'critical', 'MOTOR_OVERCURRENT', ?, ?, ?, ?, 0, ?)
-          `).run(
-            unitId,
-            d.slotNumber,
-            slot.active_batch_id,
-            `Motor Auto-Reversed on Slot ${d.slotNumber}`,
-            evaluation.reason,
-            'Open service door, inspect paddles for hard shell/obstruction, then clear fault.',
-            JSON.stringify({ thresholdA: settings.motor_overcurrent_amps }),
-            nowIso
-          );
-        }
-
-        twinEvents.emit(`unit:${unitId}`, { type: 'interlock', unitId });
-        res.status(409).json(evaluation);
-        return;
-      }
-
-      // Execute safe actuator + automatic moisture recheck
-      const beforeMoisture = slot.moisture_pct;
-      let afterMoisture = beforeMoisture;
-      let afterTemp = slot.temp_c;
-      const details: Record<string, unknown> = { durationSec: d.durationSec };
-
-      if (d.type === 'WATER_SPRAY') {
-        const ml = d.amount ?? 150;
-        afterMoisture = Number(Math.min(72, beforeMoisture + ml * 0.065).toFixed(1));
-        details.amountMl = ml;
-        db.prepare('UPDATE units SET water_tank_pct = MAX(0, ROUND(water_tank_pct - ?, 1)) WHERE id = ?').run(
-          ml * 0.015,
-          unitId
-        );
-        db.prepare("UPDATE slots SET moisture_pct = ?, fault_code = CASE WHEN ? >= 40 THEN 'NONE' ELSE fault_code END WHERE id = ?").run(
-          afterMoisture,
-          afterMoisture,
-          slot.id
-        );
-        if (afterMoisture >= 40) {
-          db.prepare("UPDATE alerts SET resolved = 1 WHERE unit_id = ? AND slot_number = ? AND code = 'TOO_DRY'").run(
-            unitId,
-            d.slotNumber
-          );
-        }
-      } else if (d.type === 'DRY_LEAF_DOSE') {
-        const grams = d.amount ?? 250;
-        afterMoisture = Number(Math.max(42, beforeMoisture - grams * 0.045).toFixed(1));
-        details.amountGrams = grams;
-        db.prepare('UPDATE units SET dry_leaf_hopper_pct = MAX(0, ROUND(dry_leaf_hopper_pct - ?, 1)) WHERE id = ?').run(
-          grams * 0.012,
-          unitId
-        );
-        db.prepare("UPDATE slots SET moisture_pct = ?, fault_code = CASE WHEN ? <= 65 THEN 'NONE' ELSE fault_code END WHERE id = ?").run(
-          afterMoisture,
-          afterMoisture,
-          slot.id
-        );
-        if (afterMoisture <= 65) {
-          db.prepare("UPDATE alerts SET resolved = 1 WHERE unit_id = ? AND slot_number = ? AND code = 'TOO_WET'").run(
-            unitId,
-            d.slotNumber
-          );
-        }
-      } else if (d.type === 'STIR') {
-        afterTemp = Number((slot.temp_c > 68 ? slot.temp_c - 3.5 : slot.temp_c + 0.6).toFixed(1));
-        afterMoisture = Number((beforeMoisture - 0.8).toFixed(1));
-        db.prepare("UPDATE slots SET temp_c = ?, moisture_pct = ?, fault_code = CASE WHEN ? <= 68 AND fault_code = 'OVERHEATING' THEN 'NONE' ELSE fault_code END WHERE id = ?").run(
-          afterTemp,
-          afterMoisture,
-          afterTemp,
-          slot.id
-        );
-        if (afterTemp <= 68) {
-          db.prepare("UPDATE alerts SET resolved = 1 WHERE unit_id = ? AND slot_number = ? AND code = 'OVERHEATING'").run(
-            unitId,
-            d.slotNumber
-          );
-        }
-      } else if (d.type === 'NEEM_MIST') {
-        db.prepare('UPDATE units SET neem_tank_pct = MAX(0, ROUND(neem_tank_pct - 1.5, 1)) WHERE id = ?').run(unitId);
-        details.repellent = 'Natural Neem & Citronella Mist';
-      }
-
-      db.prepare(`
-        INSERT INTO processing_events (unit_id, slot_number, batch_id, event_type, actor_name, actor_role, status, details_json, source, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, 'EXECUTED', ?, ?, ?)
-      `).run(
+      const outcome = executeActuatorAction(db, {
         unitId,
-        d.slotNumber,
-        slot.active_batch_id,
-        d.type,
-        req.user!.name,
-        req.user!.role,
-        JSON.stringify(details),
-        slot.source,
-        nowIso
-      );
-
-      // Mandatory moisture recheck after correction
-      if (d.type === 'WATER_SPRAY' || d.type === 'DRY_LEAF_DOSE' || d.type === 'STIR') {
-        const recheckIso = new Date(Date.now() + 500).toISOString();
-        db.prepare(`
-          INSERT INTO processing_events (unit_id, slot_number, batch_id, event_type, actor_name, actor_role, status, details_json, source, created_at)
-          VALUES (?, ?, ?, 'MOISTURE_RECHECK', 'Sensor Loop', 'system', 'EXECUTED', ?, ?, ?)
-        `).run(
-          unitId,
-          d.slotNumber,
-          slot.active_batch_id,
-          JSON.stringify({
-            triggerAction: d.type,
-            beforeMoisturePct: beforeMoisture,
-            afterMoisturePct: afterMoisture,
-            status: afterMoisture >= 42 && afterMoisture <= 65 ? 'Optimal 42-65%' : 'Follow-up monitoring',
-          }),
-          slot.source,
-          recheckIso
-        );
-      }
-
-      twinEvents.emit(`unit:${unitId}`, { type: 'actuator', unitId, slotNumber: d.slotNumber });
-      res.json({
-        ...evaluation,
-        beforeMoisturePct: beforeMoisture,
-        afterMoisturePct: afterMoisture,
-        afterTempC: afterTemp,
+        slotNumber: d.slotNumber,
+        type: d.type,
+        durationSec: d.durationSec,
+        amount: d.amount,
+        simulatedMotorCurrentA: d.simulatedMotorCurrentA,
+        actorName: req.user!.name,
+        actorRole: req.user!.role,
+        automated: false,
       });
+
+      if (outcome.httpStatus !== 200) {
+        res.status(outcome.httpStatus).json(outcome);
+        return;
+      }
+      res.json(outcome);
     }
   );
 
@@ -1340,8 +1162,14 @@ export function createApiRouter(db: DatabaseSync): express.Router {
         nowIso
       );
 
+      const autoCfg = getUnitAutopilotConfig(db, batch.unit_id);
+      const autoDraft =
+        autoCfg.rules.marketplace_automation.enabled && autoCfg.rules.marketplace_automation.autoDraftOnHarvest
+          ? autoDraftListingForBatch(db, batch.id, nowIso)
+          : null;
+
       twinEvents.emit(`unit:${batch.unit_id}`, { type: 'harvest', batchId: batch.id });
-      res.status(201).json({ harvested: true, batchId: batch.id, measuredKg, inventoryLotId: lotId });
+      res.status(201).json({ harvested: true, batchId: batch.id, measuredKg, inventoryLotId: lotId, autoDraft });
     }
   );
 
@@ -1418,20 +1246,64 @@ export function createApiRouter(db: DatabaseSync): express.Router {
     '/marketplace/listings',
     authenticate,
     requireRole('buyer', 'operator', 'society_admin', 'platform_admin'),
-    (_req, res) => {
-    const listings = db
-      .prepare(`
+    (req, res) => {
+      const role = req.user!.role;
+      let sql = `
         SELECT m.*, s.name as society_name, s.city as society_city,
                b.age_days, b.peak_temp_c, b.inspection_status, b.operator_approved, b.data_source
         FROM marketplace_listings m
         JOIN societies s ON s.id = m.society_id
         JOIN batches b ON b.id = m.batch_id
         WHERE b.inspection_status = 'PASSED' AND b.operator_approved = 1 AND b.stage = 'Harvested'
-        ORDER BY m.created_at DESC
-      `)
-      .all();
-    res.json({ listings });
-  });
+      `;
+      const params: string[] = [];
+      if (role === 'buyer') {
+        sql += " AND m.status IN ('ACTIVE', 'SOLD_OUT')";
+      } else if (role !== 'platform_admin') {
+        sql += " AND (m.status IN ('ACTIVE', 'SOLD_OUT') OR m.society_id = ?)";
+        params.push(req.user!.societyId ?? '');
+      }
+      sql += ' ORDER BY m.created_at DESC';
+      const listings = db.prepare(sql).all(...params);
+      res.json({ listings });
+    }
+  );
+
+  router.post(
+    '/marketplace/listings/:id/publish',
+    authenticate,
+    requireRole('operator', 'society_admin', 'platform_admin'),
+    (req, res) => {
+      const schema = z.object({
+        title: z.string().min(3).optional(),
+        pricePerKg: z.number().min(5).max(200).optional(),
+        quantityKg: z.number().min(0.5).max(100).optional(),
+      });
+      const parsed = schema.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid publish payload' });
+        return;
+      }
+      const listing = db
+        .prepare('SELECT * FROM marketplace_listings WHERE id = ?')
+        .get(String(req.params.id)) as
+        | { id: string; society_id: string; title: string; price_per_kg: number; available_kg: number }
+        | undefined;
+      if (!listing) {
+        res.status(404).json({ error: 'Listing not found' });
+        return;
+      }
+      if (!assertSocietyScope(req, res, listing.society_id)) return;
+
+      const nextTitle = parsed.data.title ?? listing.title;
+      const nextPrice = parsed.data.pricePerKg ?? listing.price_per_kg;
+      const nextQty = parsed.data.quantityKg ?? listing.available_kg;
+      db.prepare(
+        "UPDATE marketplace_listings SET title = ?, price_per_kg = ?, available_kg = ?, status = 'ACTIVE' WHERE id = ?"
+      ).run(nextTitle, nextPrice, nextQty, listing.id);
+      res.json({ id: listing.id, status: 'ACTIVE', title: nextTitle, pricePerKg: nextPrice, availableKg: nextQty });
+    }
+  );
 
   router.post(
     '/marketplace/listings',
@@ -1890,6 +1762,370 @@ export function createApiRouter(db: DatabaseSync): express.Router {
       });
 
       res.json({ societies: overview });
+    }
+  );
+
+  // ---------------- EMERGENCY STOP & AUTOPILOT ----------------
+  router.post(
+    '/units/:unitId/emergency-stop',
+    authenticate,
+    requireRole('operator', 'society_admin', 'platform_admin'),
+    (req, res) => {
+      const unitId = String(req.params.unitId);
+      const unit = db.prepare('SELECT * FROM units WHERE id = ?').get(unitId) as UnitRow | undefined;
+      if (!unit) {
+        res.status(404).json({ error: 'Unit not found' });
+        return;
+      }
+      if (!assertSocietyScope(req, res, unit.society_id)) return;
+
+      const schema = z.object({ active: z.boolean(), reason: z.string().max(240).optional() });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid emergency stop payload' });
+        return;
+      }
+      const nowIso = new Date().toISOString();
+      const active = parsed.data.active;
+      const reason = parsed.data.reason ?? (active ? 'Manual Emergency Stop engaged' : null);
+
+      db.prepare(
+        'UPDATE units SET emergency_stop = ?, emergency_stop_reason = ?, emergency_stop_at = ?, emergency_stop_by = ? WHERE id = ?'
+      ).run(active ? 1 : 0, active ? reason : null, active ? nowIso : null, active ? req.user!.name : null, unitId);
+
+      db.prepare(`
+        INSERT INTO processing_events (unit_id, slot_number, batch_id, event_type, actor_name, actor_role, status, details_json, source, created_at)
+        VALUES (?, NULL, NULL, ?, ?, ?, 'EXECUTED', ?, 'simulated', ?)
+      `).run(
+        unitId,
+        active ? 'EMERGENCY_STOP_ENGAGED' : 'EMERGENCY_STOP_CLEARED',
+        req.user!.name,
+        req.user!.role,
+        JSON.stringify({ active, reason }),
+        nowIso
+      );
+
+      twinEvents.emit(`unit:${unitId}`, { type: 'emergency_stop', unitId, active });
+      res.json({ unitId, emergencyStop: active, reason });
+    }
+  );
+
+  router.post(
+    '/platform/emergency-stop',
+    authenticate,
+    requireRole('platform_admin'),
+    (req, res) => {
+      const schema = z.object({ active: z.boolean(), reason: z.string().max(240).optional() });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid payload' });
+        return;
+      }
+      const nowIso = new Date().toISOString();
+      const active = parsed.data.active;
+      const reason = parsed.data.reason ?? (active ? 'Global Platform Emergency Stop engaged' : null);
+      const units = db.prepare('SELECT id FROM units').all() as Array<{ id: string }>;
+
+      for (const u of units) {
+        db.prepare(
+          'UPDATE units SET emergency_stop = ?, emergency_stop_reason = ?, emergency_stop_at = ?, emergency_stop_by = ? WHERE id = ?'
+        ).run(active ? 1 : 0, active ? reason : null, active ? nowIso : null, active ? req.user!.name : null, u.id);
+        db.prepare(`
+          INSERT INTO processing_events (unit_id, slot_number, batch_id, event_type, actor_name, actor_role, status, details_json, source, created_at)
+          VALUES (?, NULL, NULL, ?, ?, ?, 'EXECUTED', ?, 'simulated', ?)
+        `).run(
+          u.id,
+          active ? 'EMERGENCY_STOP_ENGAGED' : 'EMERGENCY_STOP_CLEARED',
+          req.user!.name,
+          req.user!.role,
+          JSON.stringify({ active, reason, global: true }),
+          nowIso
+        );
+        twinEvents.emit(`unit:${u.id}`, { type: 'emergency_stop', unitId: u.id, active });
+      }
+      res.json({ emergencyStop: active, unitsAffected: units.length, reason });
+    }
+  );
+
+  router.put(
+    '/autopilot/platform',
+    authenticate,
+    requireRole('platform_admin'),
+    (req, res) => {
+      const schema = z.object({ enabled: z.boolean() });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid payload' });
+        return;
+      }
+      setPlatformAutopilotEnabled(db, parsed.data.enabled);
+      res.json({ platformEnabled: parsed.data.enabled });
+    }
+  );
+
+  router.get(
+    '/autopilot/:unitId',
+    authenticate,
+    requireRole('operator', 'society_admin', 'platform_admin'),
+    (req, res) => {
+      const unitId = String(req.params.unitId);
+      const unit = db.prepare('SELECT * FROM units WHERE id = ?').get(unitId) as UnitRow | undefined;
+      if (!unit) {
+        res.status(404).json({ error: 'Unit not found' });
+        return;
+      }
+      if (!assertSocietyScope(req, res, unit.society_id)) return;
+
+      const config = getUnitAutopilotConfig(db, unitId);
+      const platformEnabled = getPlatformAutopilotEnabled(db);
+      const nowIso = new Date().toISOString();
+      const pauses = db
+        .prepare('SELECT * FROM autopilot_pauses WHERE unit_id = ? AND paused_until > ? ORDER BY paused_until DESC')
+        .all(unitId, nowIso);
+      const recommendations = db
+        .prepare("SELECT * FROM autopilot_runs WHERE unit_id = ? AND status = 'RECOMMENDED' ORDER BY id DESC LIMIT 20")
+        .all(unitId);
+      const history = db
+        .prepare('SELECT * FROM autopilot_runs WHERE unit_id = ? ORDER BY id DESC LIMIT 50')
+        .all(unitId);
+
+      res.json({
+        platformEnabled,
+        emergencyStop: unit.emergency_stop === 1,
+        emergencyStopReason: unit.emergency_stop_reason,
+        config,
+        pauses,
+        recommendations,
+        history,
+      });
+    }
+  );
+
+  router.put(
+    '/autopilot/:unitId',
+    authenticate,
+    requireRole('operator', 'society_admin', 'platform_admin'),
+    (req, res) => {
+      const unitId = String(req.params.unitId);
+      const unit = db.prepare('SELECT * FROM units WHERE id = ?').get(unitId) as UnitRow | undefined;
+      if (!unit) {
+        res.status(404).json({ error: 'Unit not found' });
+        return;
+      }
+      if (!assertSocietyScope(req, res, unit.society_id)) return;
+
+      const schema = z.object({
+        mode: z.enum(['OFF', 'ASSIST', 'AUTO']).optional(),
+        enabled: z.boolean().optional(),
+        manualPauseMinutes: z.number().int().min(1).max(240).optional(),
+        rules: z.record(z.string(), z.unknown()).optional(),
+      });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid autopilot config payload' });
+        return;
+      }
+      const updated = updateUnitAutopilotConfig(db, unitId, parsed.data as never);
+      res.json({ config: updated });
+    }
+  );
+
+  router.post(
+    '/autopilot/:unitId/dry-run',
+    authenticate,
+    requireRole('operator', 'society_admin', 'platform_admin'),
+    (req, res) => {
+      const unitId = String(req.params.unitId);
+      const unit = db.prepare('SELECT * FROM units WHERE id = ?').get(unitId) as UnitRow | undefined;
+      if (!unit) {
+        res.status(404).json({ error: 'Unit not found' });
+        return;
+      }
+      if (!assertSocietyScope(req, res, unit.society_id)) return;
+      const result = evaluateUnitAutopilot(db, unitId, { dryRun: true });
+      res.json(result);
+    }
+  );
+
+  router.post(
+    '/autopilot/:unitId/run-now',
+    authenticate,
+    requireRole('operator', 'society_admin', 'platform_admin'),
+    (req, res) => {
+      const unitId = String(req.params.unitId);
+      const unit = db.prepare('SELECT * FROM units WHERE id = ?').get(unitId) as UnitRow | undefined;
+      if (!unit) {
+        res.status(404).json({ error: 'Unit not found' });
+        return;
+      }
+      if (!assertSocietyScope(req, res, unit.society_id)) return;
+      const result = evaluateUnitAutopilot(db, unitId, { dryRun: false });
+      res.json(result);
+    }
+  );
+
+  router.post(
+    '/autopilot/runs/:runId/confirm',
+    authenticate,
+    requireRole('operator', 'society_admin', 'platform_admin'),
+    (req, res) => {
+      const runId = Number(req.params.runId);
+      const run = db.prepare('SELECT * FROM autopilot_runs WHERE id = ?').get(runId) as AutopilotRunRow | undefined;
+      if (!run) {
+        res.status(404).json({ error: 'Run not found' });
+        return;
+      }
+      const unit = db.prepare('SELECT * FROM units WHERE id = ?').get(run.unit_id) as UnitRow | undefined;
+      if (unit && !assertSocietyScope(req, res, unit.society_id)) return;
+      const outcome = confirmAutopilotRun(db, runId, req.user!.name);
+      res.status(outcome.httpStatus).json(outcome);
+    }
+  );
+
+  router.post(
+    '/autopilot/runs/:runId/dismiss',
+    authenticate,
+    requireRole('operator', 'society_admin', 'platform_admin'),
+    (req, res) => {
+      const runId = Number(req.params.runId);
+      const run = db.prepare('SELECT * FROM autopilot_runs WHERE id = ?').get(runId) as AutopilotRunRow | undefined;
+      if (!run) {
+        res.status(404).json({ error: 'Run not found' });
+        return;
+      }
+      const unit = db.prepare('SELECT * FROM units WHERE id = ?').get(run.unit_id) as UnitRow | undefined;
+      if (unit && !assertSocietyScope(req, res, unit.society_id)) return;
+      const outcome = dismissAutopilotRun(db, runId, req.user!.name);
+      res.status(outcome.httpStatus).json(outcome);
+    }
+  );
+
+  router.post(
+    '/admin/societies',
+    authenticate,
+    requireRole('platform_admin'),
+    (req, res) => {
+      const schema = z.object({
+        name: z.string().min(3),
+        city: z.string().min(2),
+        flatCount: z.number().int().min(10).max(5000),
+        wings: z.array(z.string().min(1)).min(1),
+        unitName: z.string().min(3).optional(),
+        adminName: z.string().min(2).optional(),
+        adminEmail: z.string().email().optional(),
+        adminPassword: z.string().min(8).optional(),
+      });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid society onboarding payload', details: parsed.error.flatten() });
+        return;
+      }
+      const d = parsed.data;
+      const slug = d.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 18);
+      const suffix = Date.now().toString().slice(-4);
+      const societyId = `soc-${slug}-${suffix}`;
+      const unitId = `CIQ-UNIT-${suffix}`;
+      const nowIso = new Date().toISOString();
+
+      db.prepare('INSERT INTO societies (id, name, city, flat_count, wings_json, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(
+        societyId,
+        d.name,
+        d.city,
+        d.flatCount,
+        JSON.stringify(d.wings),
+        nowIso
+      );
+      db.prepare(`
+        INSERT INTO settings (
+          society_id, compost_yield_ratio, water_evap_ratio, co2_resp_ratio, rejects_ratio,
+          co2e_saved_per_kg_waste, stir_max_sec, stir_cooldown_min, water_max_sec, water_max_ml_shot,
+          water_daily_limit_ml, water_cooldown_min, dry_leaf_max_sec, dry_leaf_cooldown_min,
+          neem_max_sec, neem_cooldown_min, motor_overcurrent_amps, prelock_fill_pct,
+          min_harvest_age_days, min_harvest_maturity_pct
+        ) VALUES (?, 0.2381, 0.6310, 0.0905, 0.0404, 0.58, 120, 30, 30, 250, 1000, 15, 15, 20, 10, 60, 4.5, 85, 21, 90)
+      `).run(societyId);
+
+      const placeholderKey = `ciq-unprovisioned-${unitId}`;
+      db.prepare(`
+        INSERT INTO units (id, society_id, name, device_key, door_open, last_heartbeat_at, sim_paused, sim_speed, sim_clock_iso)
+        VALUES (?, ?, ?, ?, 0, ?, 0, 60, ?)
+      `).run(unitId, societyId, d.unitName ?? `${d.name} Unit 01`, placeholderKey, nowIso, nowIso);
+
+      const drawerIds: string[] = [];
+      for (let i = 1; i <= 4; i++) {
+        const drwId = `${unitId}-DRW-${i}`;
+        drawerIds.push(drwId);
+        db.prepare('INSERT INTO drawers (id, unit_id, drawer_code, capacity_kg) VALUES (?, ?, ?, 10.0)').run(
+          drwId,
+          unitId,
+          `DRW-${i}`
+        );
+      }
+
+      const ringCoords = [
+        { row: 1, col: 3 },
+        { row: 1, col: 2 },
+        { row: 1, col: 1 },
+        { row: 1, col: 0 },
+        { row: 0, col: 0 },
+        { row: 0, col: 1 },
+        { row: 0, col: 2 },
+      ];
+      for (let s = 1; s <= 7; s++) {
+        const coord = ringCoords[s - 1];
+        db.prepare(`
+          INSERT INTO slots (id, unit_id, slot_number, grid_row, grid_col, day_in_cycle, sieve_open, upper_weight_kg, lower_drawer_id, source, last_reading_at, temp_c, moisture_pct)
+          VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 'simulated', ?, 31.0, 54.0)
+        `).run(`${unitId}-S${s}`, unitId, s, coord.row, coord.col, s, s >= 6 ? 1 : 0, drawerIds[0], nowIso);
+      }
+
+      db.prepare(`
+        INSERT INTO autopilot_config (unit_id, mode, enabled, manual_pause_minutes, rules_json, updated_at)
+        VALUES (?, 'ASSIST', 1, 30, ?, ?)
+      `).run(unitId, JSON.stringify(DEFAULT_AUTOPILOT_RULES), nowIso);
+
+      let createdAdminEmail: string | null = null;
+      if (d.adminEmail && d.adminPassword) {
+        const existingUser = db.prepare('SELECT id FROM users WHERE LOWER(email) = ?').get(d.adminEmail.toLowerCase());
+        if (!existingUser) {
+          db.prepare(`
+            INSERT INTO users (id, name, email, password_hash, role, society_id, location, created_at)
+            VALUES (?, ?, ?, ?, 'society_admin', ?, ?, ?)
+          `).run(
+            `usr-admin-${suffix}`,
+            d.adminName ?? `${d.name} Admin`,
+            d.adminEmail.toLowerCase(),
+            hashPassword(d.adminPassword),
+            societyId,
+            d.city,
+            nowIso
+          );
+          createdAdminEmail = d.adminEmail.toLowerCase();
+        }
+      }
+
+      res.status(201).json({ societyId, unitId, createdAdminEmail });
+    }
+  );
+
+  router.get(
+    '/admin/reports',
+    authenticate,
+    requireRole('platform_admin'),
+    (_req, res) => {
+      const reports = db.prepare('SELECT * FROM platform_reports ORDER BY created_at DESC LIMIT 20').all();
+      res.json({ reports });
+    }
+  );
+
+  router.post(
+    '/admin/reports/generate',
+    authenticate,
+    requireRole('platform_admin'),
+    (_req, res) => {
+      const daily = generateDailyHealthDigest(db);
+      const weekly = generateWeeklyImpactReport(db);
+      res.status(201).json({ daily, weekly });
     }
   );
 

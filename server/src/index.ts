@@ -9,6 +9,7 @@ try {
 import { seedDatabase } from './db/seed.js';
 import { createApp } from './app.js';
 import { stepSimulationTick } from './domain/simulation.js';
+import { runAutopilotTick } from './domain/autopilot.js';
 import type { UnitRow } from './types.js';
 
 const PORT = Number(process.env.PORT || 3001);
@@ -31,12 +32,21 @@ const simTimer = setInterval(() => {
   }
 }, 3000);
 
+const autopilotTimer = setInterval(() => {
+  try {
+    runAutopilotTick(db);
+  } catch (err) {
+    console.error('[autopilot loop error]', err);
+  }
+}, 15000);
+
 const server = app.listen(PORT, () => {
   console.log(`CompostIQ Virtual Twin server listening on http://localhost:${PORT}`);
 });
 
 function shutdown() {
   clearInterval(simTimer);
+  clearInterval(autopilotTimer);
   server.close(() => {
     db.close();
     process.exit(0);

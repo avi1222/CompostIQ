@@ -1,5 +1,11 @@
 import { DatabaseSync } from 'node:sqlite';
 import { hashPassword } from '../auth/password.js';
+import {
+  DEFAULT_AUTOPILOT_RULES,
+  PLATFORM_CONFIG_ID,
+  generateDailyHealthDigest,
+  generateWeeklyImpactReport,
+} from '../domain/autopilot.js';
 
 function isoHoursAgo(base: Date, hoursAgo: number): string {
   return new Date(base.getTime() - hoursAgo * 3600 * 1000).toISOString();
@@ -11,6 +17,10 @@ function isoDaysAgo(base: Date, daysAgo: number): string {
 
 export function clearAllData(db: DatabaseSync): void {
   db.exec(`
+    DELETE FROM platform_reports;
+    DELETE FROM autopilot_runs;
+    DELETE FROM autopilot_pauses;
+    DELETE FROM autopilot_config;
     DELETE FROM reuse_logs;
     DELETE FROM orders;
     DELETE FROM marketplace_listings;
@@ -681,4 +691,17 @@ export function seedDatabase(db: DatabaseSync, options?: { force?: boolean }): v
     INSERT INTO orders (id, listing_id, batch_id, society_id, buyer_id, buyer_name, quantity_kg, unit_price, total_price, status, delivery_address, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run('ORD-1001', 'LST-SN-001', 'CIQ-261110-D1', 'soc-shanti', 'usr-buyer-aarav', 'Aarav Patel (GreenRoots Nursery)', 3.0, 28, 84, 'DELIVERED', 'GreenRoots Plant Nursery, Dadar West, Mumbai', isoDaysAgo(now, 9), isoDaysAgo(now, 7));
+
+  // 12. Autopilot Config & Initial Platform Reports
+  const insertAutopilot = db.prepare(`
+    INSERT OR IGNORE INTO autopilot_config (unit_id, mode, enabled, manual_pause_minutes, rules_json, updated_at)
+    VALUES (?, ?, 1, 30, ?, ?)
+  `);
+  const rulesStr = JSON.stringify(DEFAULT_AUTOPILOT_RULES);
+  insertAutopilot.run(PLATFORM_CONFIG_ID, 'AUTO', rulesStr, nowIso);
+  insertAutopilot.run('CIQ-UNIT-01', 'ASSIST', rulesStr, nowIso);
+  insertAutopilot.run('CIQ-UNIT-02', 'ASSIST', rulesStr, nowIso);
+
+  generateDailyHealthDigest(db, now.getTime());
+  generateWeeklyImpactReport(db, now.getTime());
 }

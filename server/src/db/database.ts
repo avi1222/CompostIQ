@@ -2,6 +2,47 @@ import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
 
+function ensureColumn(db: DatabaseSync, table: string, column: string, definition: string): void {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+  if (!cols.some((c) => c.name === column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition};`);
+  }
+}
+
+function ensureMarketplaceDraftSupport(db: DatabaseSync): void {
+  const row = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'marketplace_listings'")
+    .get() as { sql: string } | undefined;
+  if (!row || row.sql.includes("'DRAFT'")) return;
+
+  db.exec('PRAGMA foreign_keys = OFF;');
+  db.exec(`
+    BEGIN TRANSACTION;
+    CREATE TABLE marketplace_listings_new (
+      id TEXT PRIMARY KEY,
+      society_id TEXT NOT NULL REFERENCES societies(id),
+      inventory_lot_id TEXT NOT NULL REFERENCES inventory_lots(id),
+      batch_id TEXT NOT NULL REFERENCES batches(id),
+      title TEXT NOT NULL,
+      available_kg REAL NOT NULL,
+      price_per_kg REAL NOT NULL,
+      indicative_price_per_kg REAL NOT NULL,
+      status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK(status IN ('DRAFT', 'ACTIVE', 'SOLD_OUT', 'PAUSED')),
+      auto_drafted INTEGER NOT NULL DEFAULT 0,
+      buyer_matches_json TEXT,
+      created_by TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+    INSERT INTO marketplace_listings_new (id, society_id, inventory_lot_id, batch_id, title, available_kg, price_per_kg, indicative_price_per_kg, status, auto_drafted, buyer_matches_json, created_by, created_at)
+    SELECT id, society_id, inventory_lot_id, batch_id, title, available_kg, price_per_kg, indicative_price_per_kg, status, 0, NULL, created_by, created_at
+    FROM marketplace_listings;
+    DROP TABLE marketplace_listings;
+    ALTER TABLE marketplace_listings_new RENAME TO marketplace_listings;
+    COMMIT;
+  `);
+  db.exec('PRAGMA foreign_keys = ON;');
+}
+
 export function createDatabase(dbPath: string): DatabaseSync {
   if (dbPath !== ':memory:') {
     const dir = path.dirname(dbPath);
@@ -204,7 +245,9 @@ export function createDatabase(dbPath: string): DatabaseSync {
       available_kg REAL NOT NULL,
       price_per_kg REAL NOT NULL,
       indicative_price_per_kg REAL NOT NULL,
-      status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK(status IN ('ACTIVE', 'SOLD_OUT', 'PAUSED')),
+      status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK(status IN ('DRAFT', 'ACTIVE', 'SOLD_OUT', 'PAUSED')),
+      auto_drafted INTEGER NOT NULL DEFAULT 0,
+      buyer_matches_json TEXT,
       created_by TEXT NOT NULL,
       created_at TEXT NOT NULL
     );
@@ -258,7 +301,57 @@ export function createDatabase(dbPath: string): DatabaseSync {
       min_harvest_age_days INTEGER NOT NULL DEFAULT 21,
       min_harvest_maturity_pct INTEGER NOT NULL DEFAULT 90
     );
+
+    CREATE TABLE IF NOT EXISTS autopilot_config (
+      unit_id TEXT PRIMARY KEY,
+      mode TEXT NOT NULL DEFAULT 'ASSIST' CHECK(mode IN ('OFF', 'ASSIST', 'AUTO')),
+      enabled INTEGER NOT NULL DEFAULT 1,
+      manual_pause_minutes INTEGER NOT NULL DEFAULT 30,
+      rules_json TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS autopilot_pauses (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      unit_id TEXT NOT NULL REFERENCES units(id),
+      slot_number INTEGER,
+      actuator_type TEXT,
+      paused_until TEXT NOT NULL,
+      reason TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS autopilot_runs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      unit_id TEXT NOT NULL,
+      slot_number INTEGER,
+      rule_id TEXT NOT NULL,
+      mode TEXT NOT NULL,
+      dry_run INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL CHECK(status IN ('RECOMMENDED', 'EXECUTED', 'BLOCKED', 'DISMISSED', 'ESCALATED', 'DRY_RUN', 'INFO')),
+      inputs_json TEXT NOT NULL,
+      action_json TEXT NOT NULL,
+      result_json TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      resolved_at TEXT
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_autopilot_runs_unit_time
+      ON autopilot_runs(unit_id, id DESC);
+
+    CREATE TABLE IF NOT EXISTS platform_reports (
+      id TEXT PRIMARY KEY,
+      report_type TEXT NOT NULL CHECK(report_type IN ('DAILY_DIGEST', 'WEEKLY_IMPACT')),
+      summary_json TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
   `);
+
+  ensureColumn(db, 'units', 'emergency_stop', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'units', 'emergency_stop_reason', 'TEXT');
+  ensureColumn(db, 'units', 'emergency_stop_at', 'TEXT');
+  ensureColumn(db, 'units', 'emergency_stop_by', 'TEXT');
+  ensureMarketplaceDraftSupport(db);
 
   return db;
 }

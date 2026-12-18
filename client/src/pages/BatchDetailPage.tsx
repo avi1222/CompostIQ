@@ -295,22 +295,31 @@ export function BatchDetailPage() {
               Timestamped Lifecycle &amp; Audit Events
             </h2>
             <div className="mt-2.5 space-y-2 max-h-64 overflow-auto pr-1">
-              {events.map((ev) => (
-                <div
-                  key={ev.id}
-                  className="flex items-start justify-between gap-2 rounded-lg border border-[#8FA68C]/60 bg-[#A9BBA3]/15 p-2.5 text-xs"
-                >
-                  <div>
-                    <div className="font-bold text-[#1F3D2F]">
-                      {ev.event_type} · <span className="font-medium text-[#5A4632]">{ev.actor_name}</span>
+              {events.map((ev) => {
+                const isAuto = ev.details_json.includes('"automated":true') || ev.actor_name.startsWith('Autopilot');
+                return (
+                  <div
+                    key={ev.id}
+                    className="flex items-start justify-between gap-2 rounded-lg border border-[#8FA68C]/60 bg-[#A9BBA3]/15 p-2.5 text-xs"
+                  >
+                    <div>
+                      <div className="flex flex-wrap items-center gap-1.5 font-bold text-[#1F3D2F]">
+                        <span>{ev.event_type}</span>
+                        {isAuto && (
+                          <span className="rounded-full bg-[#1F3D2F] px-1.5 py-0.5 text-[10px] font-bold text-[#EFEBDD]">
+                            Automated
+                          </span>
+                        )}
+                        <span className="font-medium text-[#5A4632]">· {ev.actor_name}</span>
+                      </div>
+                      <div className="text-[11px] text-[#5A4632] break-all">{ev.details_json}</div>
                     </div>
-                    <div className="text-[11px] text-[#5A4632] break-all">{ev.details_json}</div>
+                    <span className="shrink-0 text-[10px] text-[#5A4632]">
+                      {new Date(ev.created_at).toLocaleString()}
+                    </span>
                   </div>
-                  <span className="shrink-0 text-[10px] text-[#5A4632]">
-                    {new Date(ev.created_at).toLocaleString()}
-                  </span>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         </div>

@@ -39,6 +39,10 @@ interface UnitSnapshot {
     id: string;
     name: string;
     doorOpen: boolean;
+    emergencyStop?: boolean;
+    emergency_stop_reason?: string | null;
+    autopilotMode?: string;
+    activeAutopilotPauses?: Array<{ slot_number: number | null; actuator_type: string | null; paused_until: string }>;
     water_tank_pct: number;
     neem_tank_pct: number;
     dry_leaf_hopper_pct: number;
@@ -99,6 +103,7 @@ interface UnitSnapshot {
     batch_id: string | null;
     event_type: string;
     actor_name: string;
+    actor_role?: string;
     status: string;
     details_json: string;
     source: string;
@@ -161,11 +166,31 @@ export function DashboardPage() {
     es.addEventListener('sim_control', handleEvent);
     es.addEventListener('batch_update', handleEvent);
     es.addEventListener('harvest', handleEvent);
+    es.addEventListener('emergency_stop', handleEvent);
+
+    const onEstop = () => loadSnapshot();
+    window.addEventListener('ciq-estop-changed', onEstop);
 
     return () => {
+      window.removeEventListener('ciq-estop-changed', onEstop);
       es.close();
     };
   }, [activeUnitId, loadSnapshot]);
+
+  async function toggleEmergencyStop(active: boolean) {
+    setBusyAction('ESTOP');
+    try {
+      await apiFetch(`/api/units/${activeUnitId}/emergency-stop`, {
+        method: 'POST',
+        body: JSON.stringify({ active, reason: active ? 'Engaged from Live Twin' : undefined }),
+      });
+      await loadSnapshot();
+    } catch (err) {
+      setFeedback({ ok: false, msg: err instanceof Error ? err.message : 'Emergency stop failed' });
+    } finally {
+      setBusyAction(null);
+    }
+  }
 
   async function runActuator(
     type: 'STIR' | 'WATER_SPRAY' | 'DRY_LEAF_DOSE' | 'NEEM_MIST' | 'SWEEP_REJECTS',
@@ -274,6 +299,27 @@ export function DashboardPage() {
 
   return (
     <div className="space-y-4">
+      {/* Emergency Stop Active Banner */}
+      {unit.emergencyStop && (
+        <div className="rounded-xl bg-[#A4543A] p-3.5 text-xs font-bold text-[#EFEBDD] flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <ShieldAlert className="h-4 w-4 shrink-0" />
+            <span>
+              EMERGENCY STOP ENGAGED: {unit.emergency_stop_reason || 'All actuators and Autopilot are disabled.'}
+            </span>
+          </div>
+          {canOperate && (
+            <button
+              type="button"
+              onClick={() => toggleEmergencyStop(false)}
+              className="rounded-lg bg-[#EFEBDD] px-3 py-1 text-xs font-bold text-[#A4543A]"
+            >
+              Clear Emergency Stop
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Header & 5-Step Story Bar */}
       <div className="surface-card p-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -792,29 +838,40 @@ export function DashboardPage() {
                 Recent Events &amp; Moisture Rechecks
               </div>
               <div className="space-y-1.5 max-h-48 overflow-auto pr-1">
-                {recentEvents.slice(0, 8).map((ev) => (
-                  <div
-                    key={ev.id}
-                    className="flex items-start justify-between gap-2 rounded-lg border border-[#8FA68C]/50 bg-[#A9BBA3]/15 px-2.5 py-1.5 text-[11px]"
-                  >
-                    <div>
-                      <span className="font-bold text-[#1F3D2F]">{ev.event_type}</span>
-                      {ev.slot_number && <span className="text-[#5A4632]"> · Slot {ev.slot_number}</span>}
-                      <div className="text-[#5A4632] truncate max-w-[230px]">
-                        {ev.actor_name} · {ev.details_json}
-                      </div>
-                    </div>
-                    <span
-                      className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold ${
-                        ev.status === 'BLOCKED' || ev.status === 'AUTO_REVERSED'
-                          ? 'bg-[#A4543A] text-[#EFEBDD]'
-                          : 'bg-[#1F3D2F] text-[#EFEBDD]'
-                      }`}
+                {recentEvents.slice(0, 8).map((ev) => {
+                  const isAutomated =
+                    ev.actor_role === 'autopilot' || ev.details_json.includes('"automated":true');
+                  return (
+                    <div
+                      key={ev.id}
+                      className="flex items-start justify-between gap-2 rounded-lg border border-[#8FA68C]/50 bg-[#A9BBA3]/15 px-2.5 py-1.5 text-[11px]"
                     >
-                      {ev.status}
-                    </span>
-                  </div>
-                ))}
+                      <div>
+                        <div className="flex flex-wrap items-center gap-1">
+                          <span className="font-bold text-[#1F3D2F]">{ev.event_type}</span>
+                          {isAutomated && (
+                            <span className="rounded-full bg-[#1F3D2F] px-1.5 py-0.5 text-[9px] font-bold text-[#EFEBDD]">
+                              Automated
+                            </span>
+                          )}
+                          {ev.slot_number && <span className="text-[#5A4632]">· Slot {ev.slot_number}</span>}
+                        </div>
+                        <div className="text-[#5A4632] truncate max-w-[230px]">
+                          {ev.actor_name} · {ev.details_json}
+                        </div>
+                      </div>
+                      <span
+                        className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                          ev.status === 'BLOCKED' || ev.status === 'AUTO_REVERSED'
+                            ? 'bg-[#A4543A] text-[#EFEBDD]'
+                            : 'bg-[#1F3D2F] text-[#EFEBDD]'
+                        }`}
+                      >
+                        {ev.status}
+                      </span>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           </div>

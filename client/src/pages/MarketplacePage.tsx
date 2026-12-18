@@ -27,6 +27,8 @@ interface Listing {
   price_per_kg: number;
   indicative_price_per_kg: number;
   status: string;
+  auto_drafted?: number;
+  buyer_matches_json?: string | null;
   age_days: number;
   peak_temp_c: number;
   data_source: string;
@@ -155,6 +157,24 @@ export function MarketplacePage() {
       await load();
     } catch (err) {
       setMsg({ ok: false, text: err instanceof Error ? err.message : 'Order failed' });
+    }
+  }
+
+  async function publishDraft(listing: Listing) {
+    setMsg(null);
+    try {
+      await apiFetch(`/api/marketplace/listings/${listing.id}/publish`, {
+        method: 'POST',
+        body: JSON.stringify({
+          title: listing.title,
+          pricePerKg: listing.price_per_kg,
+          quantityKg: listing.available_kg,
+        }),
+      });
+      setMsg({ ok: true, text: `Listing ${listing.id} published to Verified Marketplace.` });
+      await load();
+    } catch (err) {
+      setMsg({ ok: false, text: err instanceof Error ? err.message : 'Publish failed' });
     }
   }
 
@@ -344,67 +364,99 @@ export function MarketplacePage() {
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          {listings.map((lst) => (
-            <div key={lst.id} className="rounded-xl border border-[#8FA68C] bg-[#A9BBA3]/20 p-4 space-y-2.5">
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <div className="font-display text-sm font-bold text-[#1F3D2F]">{lst.title}</div>
-                  <div className="text-xs text-[#5A4632]">
-                    {lst.society_name}, {lst.society_city} · Batch {lst.batch_id}
+          {listings.map((lst) => {
+            const matches = lst.buyer_matches_json
+              ? (JSON.parse(lst.buyer_matches_json) as {
+                  priceRationale?: string;
+                  topBuyers?: Array<{ buyerName: string; matchScorePct: number }>;
+                })
+              : null;
+            return (
+              <div key={lst.id} className="rounded-xl border border-[#8FA68C] bg-[#A9BBA3]/20 p-4 space-y-2.5">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-display text-sm font-bold text-[#1F3D2F]">{lst.title}</span>
+                      {lst.status === 'DRAFT' && (
+                        <span className="rounded-full bg-[#B07A3E] px-2 py-0.5 text-[10px] font-bold text-[#EFEBDD]">
+                          Auto-Draft · Awaiting Publish
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-xs text-[#5A4632]">
+                      {lst.society_name}, {lst.society_city} · Batch {lst.batch_id}
+                    </div>
                   </div>
-                </div>
-                <SourceBadge source={lst.data_source} compact />
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2 text-xs">
-                <span className="inline-flex items-center gap-1 rounded-full bg-[#1F3D2F] px-2.5 py-0.5 font-semibold text-[#EFEBDD]">
-                  <CheckCircle2 className="h-3 w-3" /> Inspected &amp; Approved
-                </span>
-                <span className="rounded-full border border-[#8FA68C] bg-[#EFEBDD] px-2.5 py-0.5 font-semibold">
-                  Peak {lst.peak_temp_c.toFixed(1)}°C · {lst.age_days}d Cured
-                </span>
-                <Link
-                  to={`/public/batch/${lst.batch_id}`}
-                  className="inline-flex items-center gap-1 font-bold text-[#1F3D2F] underline"
-                >
-                  <QrCode className="h-3.5 w-3.5" /> Verify Batch QR
-                </Link>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#8FA68C]/60 pt-2.5">
-                <div>
-                  <div className="font-display text-lg font-bold text-[#1F3D2F]">
-                    ₹{lst.price_per_kg}/kg
-                  </div>
-                  <div className="flex items-center gap-1 text-[11px] text-[#5A4632]">
-                    Indicative ₹{lst.indicative_price_per_kg}/kg <EstimateBadge /> · {lst.available_kg} kg left
-                  </div>
+                  <SourceBadge source={lst.data_source} compact />
                 </div>
 
-                {canBuy && lst.available_kg > 0 && lst.status === 'ACTIVE' && (
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="number"
-                      min={0.5}
-                      max={lst.available_kg}
-                      step={0.5}
-                      value={orderQty[lst.id] ?? 1}
-                      onChange={(e) => setOrderQty({ ...orderQty, [lst.id]: Number(e.target.value) })}
-                      aria-label={`Order quantity for ${lst.id}`}
-                      className="w-16 rounded-lg border border-[#8FA68C] bg-[#EFEBDD] px-2 py-1.5 text-xs font-bold"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => handlePlaceOrder(lst.id)}
-                      className="btn-forest px-3 py-1.5 text-xs"
-                    >
-                      Buy Compost
-                    </button>
+                {matches?.topBuyers && matches.topBuyers.length > 0 && lst.status === 'DRAFT' && (
+                  <div className="rounded-lg border border-[#8FA68C] bg-[#EFEBDD] p-2 text-[11px] text-[#5A4632]">
+                    <strong>Top Buyer Matches (Estimate):</strong>{' '}
+                    {matches.topBuyers.map((b) => `${b.buyerName} (${b.matchScorePct}%)`).join(' · ')}
                   </div>
                 )}
+
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="inline-flex items-center gap-1 rounded-full bg-[#1F3D2F] px-2.5 py-0.5 font-semibold text-[#EFEBDD]">
+                    <CheckCircle2 className="h-3 w-3" /> Inspected &amp; Approved
+                  </span>
+                  <span className="rounded-full border border-[#8FA68C] bg-[#EFEBDD] px-2.5 py-0.5 font-semibold">
+                    Peak {lst.peak_temp_c.toFixed(1)}°C · {lst.age_days}d Cured
+                  </span>
+                  <Link
+                    to={`/public/batch/${lst.batch_id}`}
+                    className="inline-flex items-center gap-1 font-bold text-[#1F3D2F] underline"
+                  >
+                    <QrCode className="h-3.5 w-3.5" /> Verify Batch QR
+                  </Link>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#8FA68C]/60 pt-2.5">
+                  <div>
+                    <div className="font-display text-lg font-bold text-[#1F3D2F]">
+                      ₹{lst.price_per_kg}/kg
+                    </div>
+                    <div className="flex items-center gap-1 text-[11px] text-[#5A4632]">
+                      Indicative ₹{lst.indicative_price_per_kg}/kg <EstimateBadge /> · {lst.available_kg} kg left
+                    </div>
+                  </div>
+
+                  {isStaff && lst.status === 'DRAFT' && (
+                    <button
+                      type="button"
+                      onClick={() => publishDraft(lst)}
+                      className="btn-forest px-3 py-1.5 text-xs"
+                    >
+                      Approve &amp; Publish Listing
+                    </button>
+                  )}
+
+                  {canBuy && lst.available_kg > 0 && lst.status === 'ACTIVE' && (
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="number"
+                        min={0.5}
+                        max={lst.available_kg}
+                        step={0.5}
+                        value={orderQty[lst.id] ?? 1}
+                        onChange={(e) => setOrderQty({ ...orderQty, [lst.id]: Number(e.target.value) })}
+                        aria-label={`Order quantity for ${lst.id}`}
+                        className="w-16 rounded-lg border border-[#8FA68C] bg-[#EFEBDD] px-2 py-1.5 text-xs font-bold"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => handlePlaceOrder(lst.id)}
+                        className="btn-forest px-3 py-1.5 text-xs"
+                      >
+                        Buy Compost
+                      </button>
+                    </div>
+                  )}
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       </div>
 

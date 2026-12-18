@@ -23,6 +23,7 @@ export interface InterlockResult {
   status: 'EXECUTED' | 'BLOCKED' | 'AUTO_REVERSED';
   reason: string;
   interlockCode?:
+    | 'EMERGENCY_STOP'
     | 'DOOR_OPEN'
     | 'SENSOR_FAULT'
     | 'MAX_RUNTIME_EXCEEDED'
@@ -40,6 +41,16 @@ export function evaluateActuatorCommand(
 ): InterlockResult {
   const { unit, slot, settings, lastRunAtIso, waterUsedLast24hMl } = ctx;
   const nowMs = ctx.nowMs ?? Date.now();
+
+  // 0. Global / Unit Emergency Stop Interlock
+  if (unit.emergency_stop === 1) {
+    return {
+      allowed: false,
+      status: 'BLOCKED',
+      interlockCode: 'EMERGENCY_STOP',
+      reason: `Blocked by Emergency Stop${unit.emergency_stop_reason ? `: ${unit.emergency_stop_reason}` : '. Clear Emergency Stop before operating actuators.'}`,
+    };
+  }
 
   // 1. Hardware Reed Switch Door/Lid Interlock
   if (unit.door_open === 1) {
